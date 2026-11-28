@@ -1652,7 +1652,7 @@ test('the Hosts card: This Mac and caca with state, free RAM, version, agents, w
   // Room from caca's memory by the capacity formula: (10.6 − 2 GB margin) / 0.5 GB per agent.
   assert.equal(roomFor(caca(), snap.capacity), 17)
   assert.match(card, /<span class="hnote">Room for 17 more agents<\/span><span class="hnote warn">Older Orca: no keep-open, auto-release or direct mail<\/span>/)
-  assert.match(card, /To start work there, tell a coordinator or lead: "do it on caca". Flow never moves work to another host by itself./)
+  assert.match(card, /To start work there, tell a coordinator: "do it on caca". Flow never moves work to another host by itself./)
   // A newer host lists every capability: no amber note; a full one has no room.
   const newer = hostsCard(hosted(caca({ limits: [], memory: { totalGB: 16, availableGB: 1.5, at: NOW } })), ui())
   noMatch(newer, /Older Orca/)

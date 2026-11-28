@@ -572,7 +572,7 @@ test("discovery lists Codex models from the selected account's CODEX_HOME, and t
 
 // ---------- --on <host>: a paired host the user chose (fake paired host, never the real one) ----------
 
-const onCaca = (flags = {}) => argsOf({ role: 'worker', kind: 'hard', on: 'caca', worktree: 'new-top-level', repo: 'name:mono', spec: 'do it', ...flags }, 'dispatch')
+const onCaca = (flags = {}) => argsOf({ role: 'lead', kind: 'hard', on: 'caca', worktree: 'new-top-level', repo: 'name:mono', spec: 'do it', ...flags }, 'dispatch')
 const hostReads = (deps) => deps.calls.filter((c) => c.args.includes('--environment'))
 
 test('--on starts exactly one worker on that host with the routed agent, model and effort; the local gate does not run', async () => {
@@ -580,14 +580,14 @@ test('--on starts exactly one worker on that host with the routed agent, model a
   assert.equal(await dispatchCommand(onCaca(), deps), 0)
   const all = starts(deps)
   assert.equal(all.length, 1)
-  assert.deepEqual(all[0].args, ['orchestration', 'worker-start', '--on', 'env-caca', '--worktree', 'new-top-level', '--spec', 'do it', '--repo', 'name:mono', '--agent', 'claude', '--model', 'opus', '--effort', 'high'])
+  assert.deepEqual(all[0].args, ['orchestration', 'worker-start', '--on', 'env-caca', '--worktree', 'new-top-level', '--spec', 'do it', '--repo', 'name:mono', '--agent', 'claude'])
   assert.deepEqual(deps.capacityCalls, [], "this machine's capacity gate does not run for a start elsewhere")
   // Every host read is by environment id, read-only, and this machine's memory is never read.
   assert.ok(hostReads(deps).every((c) => c.args[c.args.indexOf('--environment') + 1] === 'env-caca'))
   assert.deepEqual(new Set(hostReads(deps).map((c) => `${c.args[0]} ${c.args[1]}`)), new Set(['status --environment', 'worktree ps', 'agent installed', 'repo show', 'diagnostics memory']))
   assert.equal(deps.calls.filter((c) => c.args[0] === 'diagnostics' && !c.args.includes('--environment')).length, 0)
   const out = deps.output[0]
-  assert.match(out, /^Started ctx_1 on Claude Opus · high on caca — hard task/)
+  assert.match(out, /^Started ctx_1 on Claude \(default model\) on caca — provider default model/)
   assert.match(out, /capacity: ok \(caca's verdict: 10 GB free there after a 2 GB margin, 12 of 16 GB available; this machine's memory is not part of it\)/)
   assert.match(out, /The model is not verified there \(Orca lists no models for another host\), and the agent runs on caca's own account\./)
   assert.equal(out.match(/not verified/g).length, 1, 'said once')
@@ -614,7 +614,7 @@ test('--on refuses, starting nothing: low memory there (2), unreadable memory (2
     [{ availableGB: 3 }, {}, 2, /^Not started: caca's capacity says agents-only \(1 GB free there after the margin\).*This machine's memory is not part of it\.\nAn existing worktree on caca has room/s],
     [{ availableGB: 2.2 }, { worktree: 'name:feature', repo: undefined }, 2, /caca's capacity says full/],
     [{ fail: { 'env-caca': { memory: 'diagnostics timed out' } } }, {}, 2, /^Not started: capacity unknown on caca: its memory could not be read \(diagnostics timed out\)\. Nothing was started; this machine's memory does not stand in for it\.$/],
-    [{ agents: ['codex'] }, {}, 3, /^Not started: Claude Opus · high runs on the claude agent, which is not installed on caca\. caca has: codex\. Pass --agent/],
+    [{ agents: ['codex'] }, {}, 3, /^Not started: Claude \(default model\) runs on the claude agent, which is not installed on caca\. caca has: codex\. Pass --agent/],
     [{ agents: ['codex'] }, { agent: 'claude', model: 'sonnet' }, 3, /caca has: codex\. You named claude, so nothing was swapped/],
     [{ capabilities: ['runtime.status.compat.v1'] }, {}, 3, /^Not started: caca's Orca \(1\.4\.232\) does not list orchestration\.federation\.v1/],
     [{ unreachable: ['env-caca'] }, {}, 3, /^Not started: caca is unavailable: its connection is disconnected\. Nothing was started\.$/],
@@ -690,22 +690,30 @@ test('--on with an unknown outcome: the pending record carries the host, and the
   const [orig, replay] = starts(deps)
   assert.equal(starts(deps).length, 2)
   assert.deepEqual(replay.args, [...orig.args, '--retry-request', REQ], 'replayed to the same host by its request id: never a second worker')
-  assert.match(deps.output.at(-1), /^Replayed request .*\nStarted ctx_1 on Claude Opus · high on caca/)
+  assert.match(deps.output.at(-1), /^Replayed request .*\nStarted ctx_1 on Claude \(default model\) on caca/)
   assert.deepEqual(readRoutes(deps.dir)[0].host, { id: 'runtime:env-caca', name: 'caca' })
 })
 
 test('--retry-of a start that ran on a host needs --on again, naming the host and worktree; with it, it starts there', async () => {
-  const line = { at: 'x', role: 'worker', taskId: 'task_r', dispatchId: 'ctx_remote', workspace: 'r::/home/cacaking/orca/mono-x', choice: { agent: 'claude', model: 'sonnet', effort: 'medium' }, source: 'kind', reason: 'r', kind: 'normal', attempt: 0, host: { id: 'runtime:env-caca', name: 'caca' } }
+  const line = { at: 'x', role: 'lead', taskId: 'task_r', dispatchId: 'ctx_remote', workspace: 'r::/home/cacaking/orca/mono-x', choice: { agent: 'claude', model: 'sonnet', effort: 'medium' }, source: 'kind', reason: 'r', kind: 'normal', attempt: 0, host: { id: 'runtime:env-caca', name: 'caca' } }
   const deps = fakeDeps({ orca: pairedOrca() })
   writeFileSync(join(deps.dir, 'routes.jsonl'), `${JSON.stringify(line)}\n`)
-  await assert.rejects(dispatchCommand(argsOf({ role: 'worker', 'retry-of': 'ctx_remote', worktree: 'current' }, 'dispatch'), deps), (e) => e instanceof Refused && e.code === 3 && /^Not started: ctx_remote ran on caca \(worktree r::\/home\/cacaking\/orca\/mono-x\)\. Orca's worker-start does not carry placement over to a retry, so without --on it would start on this machine instead\.\nRun it again with --on caca/.test(e.message))
+  await assert.rejects(dispatchCommand(argsOf({ role: 'lead', 'retry-of': 'ctx_remote', worktree: 'current' }, 'dispatch'), deps), (e) => e instanceof Refused && e.code === 3 && /^Not started: ctx_remote ran on caca \(worktree r::\/home\/cacaking\/orca\/mono-x\)\. Orca's worker-start does not carry placement over to a retry, so without --on it would start on this machine instead\.\nRun it again with --on caca/.test(e.message))
   assert.equal(deps.calls.length, 0)
-  await dispatchCommand(argsOf({ role: 'worker', 'retry-of': 'ctx_remote', on: 'caca', worktree: 'new-top-level', repo: 'name:mono' }, 'dispatch'), deps)
+  await dispatchCommand(argsOf({ role: 'lead', 'retry-of': 'ctx_remote', on: 'caca', worktree: 'new-top-level', repo: 'name:mono' }, 'dispatch'), deps)
   const argv = starts(deps)[0].args
   assert.equal(after(argv, '--on'), 'env-caca')
   assert.equal(after(argv, '--retry-of'), 'ctx_remote')
-  assert.equal(after(argv, '--model'), 'opus', 'escalated as any retry')
+  assert.equal(argv.includes('--model'), false, 'a lead has no model row to escalate')
   assert.deepEqual(readRoutes(deps.dir).at(-1).host, { id: 'runtime:env-caca', name: 'caca' })
+})
+
+test('--on is for a lead only: --role worker is refused (exit 1, one line) and nothing starts', async () => {
+  const deps = fakeDeps({ orca: pairedOrca() })
+  await assert.rejects(dispatchCommand(onCaca({ role: 'worker' }), deps), (e) => e instanceof UsageError && e.message === 'Only a lead starts on a paired host: a coordinator starts the lead there (--role lead), and its workers run with it.')
+  assert.equal(starts(deps).length, 0)
+  assert.equal(deps.calls.length, 0, 'no host was even asked')
+  assert.equal(existsSync(join(deps.dir, 'routes.jsonl')), false)
 })
 
 test('--dry-run with --on runs the host checks and prints the exact command and that host\'s verdict; starts and logs nothing', async () => {
@@ -715,10 +723,10 @@ test('--dry-run with --on runs the host checks and prints the exact command and 
   assert.ok(hostReads(deps).some((c) => c.args[0] === 'diagnostics'), 'the checks ran')
   assert.equal(existsSync(join(deps.dir, 'routes.jsonl')), false)
   assert.deepEqual(deps.output[0].split('\n'), [
-    'Would start on Claude Opus · high on caca — hard task → Claude Opus · high',
+    'Would start on Claude (default model) on caca — provider default model (none set for leads)',
     "capacity: ok (caca's verdict: 10 GB free there after a 2 GB margin, 12 of 16 GB available; this machine's memory is not part of it)",
     'caca: Orca 1.4.232. The model is not verified there (Orca lists no models for another host), and the agent runs on caca\'s own account.',
-    "orca orchestration worker-start --on env-caca --worktree new-top-level --spec 'do it' --repo name:mono --agent claude --model opus --effort high --json"
+    "orca orchestration worker-start --on env-caca --worktree new-top-level --spec 'do it' --repo name:mono --agent claude --json"
   ])
   const json = fakeDeps({ orca: pairedOrca() })
   await dispatchCommand(onCaca({ 'dry-run': true, json: true }), json)

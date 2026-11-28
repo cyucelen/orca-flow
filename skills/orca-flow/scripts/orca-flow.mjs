@@ -47,8 +47,8 @@
 //                                             running, nothing starts; unknown, it replays the request,
 //                                             or with no request id refuses (exit 4) until --restart.
 //                                             --arm/--pair label one arm of a comparison (routes.jsonl)
-//                                             --on <host>: start it on that paired host (the user's
-//                                             choice), checked against its status, agents and memory;
+//                                             --on <host>: start a lead (--role lead only) there, by
+//                                             a coordinator for the user's choice; checked against its status, agents and memory;
 //                                             exit 3 for an unknown host or a failed check, 2 when its
 //                                             memory has no room or cannot be read
 //   orca-flow plan check|start|next|status <plan.json> [--worktree <sel>] [--run <id>] [--dry-run]

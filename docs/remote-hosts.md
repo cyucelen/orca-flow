@@ -1,8 +1,12 @@
 # Paired hosts
 
 Orca can pair other machines (servers) with this one, for example a machine with more RAM to take
-work this one has no room for. Orca Flow lets a lead or coordinator see those hosts and start a lead
-or worker on one, when the user chooses it. Nothing moves to another host on its own.
+work this one has no room for. Orca Flow lets anyone see those hosts, and lets a coordinator start a
+lead on one when the user chooses it. Coordinators always run on this Mac; the lead works in its own
+worktree on the host and starts its workers there with `--worktree current` (no `--on`). A lead never
+uses `--on`; one that wants work on another host asks its coordinator. Nothing moves to another host
+on its own. Orca Flow is installed on the host too, so that lead has the skill: its commands talk to
+that host's own Orca (its `current`, capacity and workers), while its run and mailbox stay on this Mac.
 
 This is opt-in: it stays off until **Paired hosts** is switched on in Orca Flow Settings → Features (off, no host is polled or shown, and `hosts`, `dispatch --on` and `capacity --on` refuse). It needs Orca host API 1.11 ([stablyai/orca#51918](https://github.com/stablyai/orca/pull/51918)); Orca Flow does not detect the Orca version for this.
 
@@ -16,7 +20,8 @@ This is opt-in: it stays off until **Paired hosts** is switched on in Orca Flow 
   host, priced as `orca-flow capacity` prices it here: its available memory minus the margin,
   against one agent (the median of that host's agent sessions) plus the project's environment.
   This machine's memory is not part of it.
-- **`orca-flow dispatch --on <host> ...`** for leads and workers. `--on` takes the host's name (any
+- **`orca-flow dispatch --on <host> --role lead ...`**, for leads only, started by a coordinator
+  (`--role worker` with `--on` is refused: exit 1, nothing started). `--on` takes the host's name (any
   case) or its environment id; a name two hosts share is refused with their ids. Before anything
   starts, each read-only and bounded:
   1. the host is reachable (else "caca is unavailable: <reason>");
@@ -32,13 +37,13 @@ This is opt-in: it stays off until **Paired hosts** is switched on in Orca Flow 
 
   Then `orca orchestration worker-start --on <environment id>` with everything else as for a start
   here (task, spec, model, effort, `--keep-open`, `--run`, `--parent`, `--deps`). The Run and the
-  mailbox stay on this machine, so the worker's questions and `worker_done` reach the lead that
-  started it, as for a local worker. Address it by its dispatch id.
+  mailbox stay on this machine, so the lead's questions and `worker_done` reach the coordinator that
+  started it, as for a local lead. Address it by its dispatch id.
 - **`--dry-run` with `--on`** runs every check and prints the exact `worker-start` command and the
   host's verdict; it starts nothing.
 - **Unknown outcome**: the pending-start record carries `--on`, so running the same command again
   replays the start to the same host and never starts a second worker.
-- **`--retry-of` a start that ran on a host** is refused unless `--on` is given again: Orca's
+- **`--retry-of` a lead start that ran on a host** is refused unless `--on` is given again: Orca's
   `worker-start` does not carry placement over, and a retry without it would start on this machine.
   The refusal names the previous host and worktree.
 - **routes.jsonl**: a start on a host gains `host: { id, name }` (`id` is Orca's host id,

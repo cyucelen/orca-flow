@@ -163,7 +163,7 @@ test('hosts: this machine and each paired host with state, version, RAM, agents,
     '  agents: claude, codex',
     '  host-version limits: its Orca does not list orchestration.remote-owned-workers.v1, orchestration.peer-mail.v1, orchestration.worker-auto-release.v1, orchestration.worker-keep-open.v1',
     'offbox: unavailable: its connection is disconnected',
-    "Start work on a paired host only when the user or your lead chose it: orca-flow dispatch --on <name> ...; `orca-flow capacity --on <name>` gives that host's verdict."
+    "Only a coordinator places work on a paired host, and only when the user chose it: orca-flow dispatch --role lead --on <name> ...; `orca-flow capacity --on <name>` gives that host's verdict."
   ].join('\n'))
   // Read-only: nothing but reads, and the unreachable host was asked for its status only.
   const verbs = new Set(deps.calls.map((c) => `${c.args[0]} ${c.args[1]}`))
