@@ -223,3 +223,9 @@ created). If the hook fails, Orca keeps the worktree: report the reason, never r
 Create a worktree only for a separate deliverable (its own branch or PR) or work that would
 conflict with one in progress, and only when `orca-flow capacity --repo <name>` says `ok`. Never one
 "to be safe": the worktree itself is cheap, but its setup run and dev servers are not.
+
+## Automations
+
+You own the Orca automations of your projects: see `orca-flow automations --coordinator <you>` and the
+Automations section of SKILL.md for the commands and the rule (remove/create only after the user's yes).
+When the last run of one of them failed, say so in your status.

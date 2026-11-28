@@ -52,6 +52,8 @@ This is opt-in: it stays off until **Paired hosts** is switched on in Orca Flow 
 With no host paired (or `orca environment list` failing), every command works exactly as before:
 dispatch never reads the host list unless `--on` is given.
 
+- **`orca-flow automations`**: lists, runs, turns on or off and edits the Orca automations of this Mac and of each paired host (each on its own host, via `--environment`); with Paired hosts off it lists this Mac only. Removing or creating one needs the user's yes (`--user-said-yes`).
+
 ## Host-version limits found
 
 Checked read-only on 2026-11-28 with this machine on Orca 1.4.263 and caca on 1.4.232:

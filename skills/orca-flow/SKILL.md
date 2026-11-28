@@ -375,6 +375,30 @@ the user's word. Workers do not touch goals.
 done-when ends at the merge, or a shipping goal has no release step. They are advice: the goal is saved
 as written, so fix it with `goal step` or `goal set` if the hint is right.
 
+## Automations
+
+The user's Orca automations (scheduled agent runs), on this Mac and, with Paired hosts on, on paired hosts.
+Each coordinator owns the automations of its projects: the coordinator whose `repos` include the
+automation's project, else the one whose folder the automation runs in. A coordinator with no `repos`
+("all projects") claims none by project. An automation nobody owns shows as unowned.
+
+```sh
+orca-flow automations [--coordinator <name>] [--host <host>] [--json]   # grouped by owner: host, on/off, schedule, last run, next run
+orca-flow automations run|on|off <name|id> [--host <host>]
+orca-flow automations edit <name|id> [--host <host>] -- <orca automations edit flags>
+orca-flow automations remove <name|id> --user-said-yes
+orca-flow automations create --user-said-yes [--host <host>] -- <orca automations create flags>
+```
+
+- A name matches exactly, any case, with or without its "<project>: " prefix. When it matches several
+  (the same automation on two hosts), the command lists them with their hosts: pass `--host` or the id.
+- **Run, on/off and edit** when the user asks, then report in one line (`x batch on caca: turned off`).
+- **Remove and create** only after the user's yes (`Needs your yes`); without `--user-said-yes` the command
+  refuses and changes nothing.
+- An automation's host never changes. To move one, create it on the other host (with the user's yes), then
+  remove the old one (with the user's yes).
+- With Paired hosts off, only this Mac is listed and the output says so; `--host <paired>` is refused.
+
 ## Keeping the user's attention cheap
 
 - Coordinators and leads end every message to the user as [messages.md](messages.md) says: read
