@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 
-import { goalsOn, asleep, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
+import { goalsOn, asleep, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators,               } from '../goals-view.js'
 
@@ -853,6 +853,12 @@ function showStatus(target        )       {
 
 const LEVELS                       = [['P0', 'now'], ['P1', 'today'], ['P2', 'soon'], ['P3', 'someday']]
 
+/** A paired host's agent: only Sleep (one terminal on that host), none while it has no live terminal. */
+function remoteAgentMenu(row              , a           )             {
+  const target = `agent:${a.paneKey}`
+  return remoteSleepable(row) ? [{ label: 'Sleep', icon: 'moon', run: () => inline(target, 'Sleeping…', 'Asleep', () => orca.plugin.request('sidebar.sleepRemote', { pane: a.paneKey })) }] : []
+}
+
 function agentMenu(row              , a           )             {
   const target = `agent:${a.paneKey}`
   // Clicking the row already opens it, so the menu holds only what a click can't do.
@@ -1089,8 +1095,11 @@ document.addEventListener('contextmenu', (e) => {
   if (kind === 'linear') return openMenu(sendMenu(id), e.clientX, e.clientY, target)
   const row = snap.rows.find((r) => r.agents.some((a) => a.paneKey === id))
   const a = row?.agents.find((x) => x.paneKey === id)
-  // A paired host's agent has nothing to sleep, prioritize or remove from here (the worker refuses it too).
-  if (row && a && !row.host) openMenu(agentMenu(row, a), e.clientX, e.clientY, target)
+  // A paired host's agent can only be put to sleep from here (the worker refuses every other action on it).
+  if (row && a) {
+    const items = row.host ? remoteAgentMenu(row, a) : agentMenu(row, a)
+    if (items.length) openMenu(items, e.clientX, e.clientY, target)
+  }
 })
 /** The menu a button opens with a click (its key, as `menuTarget`), or null for anything else. */
 function openerOf(target                    )                {

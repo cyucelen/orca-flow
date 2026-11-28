@@ -2,7 +2,7 @@
 // two actions on them. Loaded only when the person opens the cockpit, because Orca's memory report
 // and the GitHub checks take seconds on a busy machine.
 import { execFile, execFileSync } from 'node:child_process'
-import type { CockpitStats, SessionRef, StartedGroup, WorkspaceRow } from './protocol.ts'
+import type { CockpitStats, HostView, SessionRef, StartedGroup, WorkspaceRow } from './protocol.ts'
 import { finished, workingIn } from './rank.ts'
 import { readFootprint, readProcs, startedGroups } from './started.ts'
 import { terminalPane } from './coordinator-sessions.ts'
@@ -163,6 +163,45 @@ export async function closeSessions(run: Run, panes: string[]): Promise<{ closed
     if (await run(['terminal', 'close', '--terminal', terminal]).then(() => true, (e: Error) => { failure = e.message; return false })) closed++
   }
   return closed ? { closed } : { closed, reason: `Orca could not close ${terminals.length === 1 ? 'its terminal' : 'their terminals'}${failure ? `: ${failure}` : ''}` }
+}
+
+/** A paired host's agent pane (`runtime:<environment id>|<tab>:<leaf>`): its host id, environment id and its pane on that host, else null. */
+export function remotePane(pane: unknown): { hostId: string; env: string; pane: string } | null {
+  const m = typeof pane === 'string' ? /^(runtime:([^|:]+))\|([^|:]+:[^|:]+)$/.exec(pane) : null
+  return m ? { hostId: m[1], env: m[2], pane: m[3] } : null
+}
+
+/**
+ * Puts one paired host's agent to sleep: closes exactly its one terminal on that host. Everything is
+ * decided from the latest rows and hosts (by host id, never by name) and a fresh terminal list of that
+ * host's worktree; anything but one matching terminal is refused with a plain reason, and nothing but
+ * `terminal close --environment <id> --terminal <handle>` is ever run, once.
+ */
+export async function sleepRemote(run: Run, rows: WorkspaceRow[], hosts: HostView[], panes: unknown): Promise<{ closed: number; reason?: string }> {
+  const refuse = (reason: string) => ({ closed: 0, reason })
+  const one = Array.isArray(panes) && panes.length === 1 ? panes[0] : null
+  const target = remotePane(one)
+  if (!target) return refuse('Sleep works on one conversation on a paired host at a time')
+  const host = hosts.find((h) => h.id === target.hostId && h.kind === 'paired')
+  if (!host) return refuse('That host is not listed any more')
+  if (host.state !== 'reachable' || host.stale) return refuse(`${host.name} is not answering right now`)
+  const row = rows.find((r) => r.host?.id === target.hostId && r.agents.some((a) => a.paneKey === one))
+  if (!row) return refuse('That conversation is gone from the list')
+  if (row.liveTerminals === 0) return refuse('Already asleep: this conversation has no open terminal')
+  if (!row.path) return refuse('Orca does not say where that worktree is on the host')
+  let listed: any
+  try { listed = await run(['terminal', 'list', '--environment', target.env, '--worktree', `path:${row.path}`], { timeoutMs: 20_000 }) }
+  catch (e) { return refuse(`Orca could not list ${host.name}'s terminals: ${(e as Error).message}`) }
+  if (listed?.truncated) return refuse('Orca could not find one terminal for it')
+  const hits = (listed?.terminals ?? []).filter((t: any) => terminalPane(t) === target.pane && typeof t?.handle === 'string' && t.handle)
+  if (!hits.length) return refuse('Already asleep: this conversation has no open terminal')
+  if (hits.length > 1) return refuse('Orca could not find one terminal for it')
+  try {
+    const receipt = await run(['terminal', 'close', '--environment', target.env, '--terminal', hits[0].handle], { timeoutMs: 20_000 })
+    const bad = receipt && typeof receipt === 'object' && (receipt.closed === false || receipt.ok === false || receipt.refused || receipt.error)
+    if (bad) return refuse(`${host.name} did not close its terminal`)
+  } catch (e) { return refuse(`Orca could not close ${host.name}'s terminal: ${(e as Error).message}`) }
+  return { closed: 1 }
 }
 
 /**

@@ -290,6 +290,9 @@ export const remoteTip = (row: Pick<WorkspaceRow, 'host'>) => `${row.host?.name 
  */
 export const asleep = (row: WorkspaceRow): boolean => Boolean(row.folderOf) && !row.historical && row.liveTerminals === 0
 
+/** A paired host's agent can be put to sleep from here: its worktree has a live terminal (the worker re-checks everything). */
+export const remoteSleepable = (row: WorkspaceRow): boolean => Boolean(row.host) && row.liveTerminals > 0
+
 function coordinatorName(key: string, coordinators: Coordinator[]): string {
   return key === 'you' ? 'You' : (coordinators.find((c) => c.key === key)?.name ?? key)
 }
