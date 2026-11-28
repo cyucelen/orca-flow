@@ -57,7 +57,7 @@ import { parseTaskTitles, readTitles, runsMissingTitles, writeTitles, type Title
 import { analyticsView, analyticsWindow, buildModel, SUMMARY_DAYS, usageSummary, workstreamView, type AnalyticsModel } from './analytics.ts'
 import { createHostPoller, turnTracker, type HostPoller, type HostRun, type RemoteHosts, type RemoteTurn } from './hosts.ts'
 import { actionLine, automationArgv, createAutomationsPoller, unavailableLine, type AutomationsPoller } from './automations.ts'
-import { LOCAL_HOST, safeReason } from '../skills/orca-flow/scripts/hosts.mjs'
+import { hostKey, LOCAL_HOST, safeReason } from '../skills/orca-flow/scripts/hosts.mjs'
 
 const background = backgroundReader()
 /** Workaround for stablyai/orca#26192; remove with src/background.ts once Orca ships stablyai/orca#36164. */
@@ -363,11 +363,35 @@ export function fromPs(worktrees: PsWorktree[], store: Store = { cards: {}, summ
 }
 
 /**
+ * Pure: the lineage with each worker verified on a paired host (lineage.hostDispatchOf, keyed by the
+ * host's terminal handle) joined to that host's agent: exactly one agent of that host whose `address`
+ * is the handle, as its re-keyed pane. Zero or several agents with that address link nothing (the worker
+ * stays with 'you'); never title, branch, workspace name, path, peer prefix or a sole session.
+ */
+export function hostLinked(remote: RemoteHosts | null, lineage: Lineage): Lineage {
+  if (!lineage.hostDispatchOf?.size) return lineage
+  const dispatcherOf = new Map(lineage.dispatcherOf)
+  const dispatchOf = new Map(lineage.dispatchOf ?? [])
+  for (const { host, worktrees } of remote?.worktrees ?? []) {
+    const agents = worktrees.flatMap((w) => w.agents ?? []).filter((a) => typeof a.address === 'string' && a.address && a.paneKey)
+    const count = new Map<string, number>()
+    for (const a of agents) count.set(a.address!, (count.get(a.address!) ?? 0) + 1)
+    for (const a of agents) {
+      const link = count.get(a.address!) === 1 ? lineage.hostDispatchOf.get(hostKey(host.id, a.address!)) : undefined
+      if (!link) continue
+      dispatcherOf.set(a.paneKey!, link.dispatcher)
+      if (dispatchOf.get(a.paneKey!) !== 'open') dispatchOf.set(a.paneKey!, link.state)
+    }
+  }
+  return { ...lineage, dispatcherOf, dispatchOf }
+}
+
+/**
  * Pure: the paired hosts' rows, through the same fromPs path as this machine's, each carrying its host
  * (`host`). Nothing local is read for them: no summary or card files, no transcript (`quiet`, `opened`),
  * no plugin workspace ids. Ownership is assignCoordinators over this machine's rows (`local`, as fromPs
  * gave them) plus these with their path and Orca session left out, so a remote agent nests only under a
- * lead or coordinator the lineage names for its re-keyed pane (remoteWorkerPane), or under its own
+ * lead or coordinator the lineage names for its re-keyed pane (remoteWorkerPane, or the host's own record of it joined by terminal address, hostLinked), or under its own
  * host's parent pane, and is never joined to a local row, folder or remembered owner. Not focused here
  * (Orca's focus is on this machine), never a bot.
  */
@@ -383,7 +407,7 @@ export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], 
   }))
   if (!rows.length) return rows
   const hidden = rows.map((r) => ({ ...r, path: null, agents: r.agents.map((a) => ({ ...a, orcaSession: null })) }))
-  const assigned = assignCoordinators([...local, ...hidden], coordinators, lineage, owners).slice(local.length)
+  const assigned = assignCoordinators([...local, ...hidden], coordinators, hostLinked(remote, lineage), owners).slice(local.length)
   return rows.map((r, i) => ({ ...r, agents: assigned[i].agents.map((a, j) => ({ ...a, orcaSession: r.agents[j].orcaSession })) }))
 }
 
