@@ -22,7 +22,7 @@
 // refused (exit 4) until the user checks it or passes `--restart`. Records older than 24 hours are
 // dropped with a note. `plan next` replays and settles its own unknown starts the same way.
 //
-// `dispatch --on <host>` starts the worker or lead on a paired host the user chose (hosts.mjs has the
+// `dispatch --on <host>` (a lead only, started by a coordinator) starts the lead on a paired host the user chose (hosts.mjs has the
 // contract). Before anything starts, read-only and each bounded by PROBE_TIMEOUT_MS: the host is
 // reachable and takes remote workers, the worktree or project exists there, the agent is installed
 // there, and that host's memory has room (priced as `orca-flow capacity` prices it; this machine's
@@ -46,6 +46,9 @@ const BOOLEAN_PASSTHROUGH = ['keep-open']
 const NEW_WORKTREE = ['new-top-level', 'new-child']
 
 export class UsageError extends Error {}
+
+/** `dispatch --on` is for a lead only: a coordinator places a workstream on a paired host, its workers run with it. */
+export const ONLY_LEAD_ON_HOST = 'Only a lead starts on a paired host: a coordinator starts the lead there (--role lead), and its workers run with it.'
 /** An error with the exit code main() uses: 2 capacity said no, 3 routing found no model, 4 the start's outcome is unknown. */
 export class Refused extends Error {
   constructor(message, code) {
@@ -534,6 +537,7 @@ export async function dispatchCommand(args, deps) {
   let req = routeRequest(args, ['worker', 'lead'])
   const asked = explicitOf(req)
   const flags = { ...args }
+  if (flags.on !== undefined && flags.role !== 'lead') throw new UsageError(ONLY_LEAD_ON_HOST)
   if (flags['retry-of'] === true) throw new UsageError('--retry-of needs the failed dispatch id')
   if (flags['retry-request'] === true) throw new UsageError('--retry-request needs the request id Orca printed')
   // An escalation needs a recorded failure: --attempt only with --retry-of (route keeps it as a what-if).
@@ -1033,7 +1037,7 @@ export function formatHosts(rows) {
     lines.push(`  agents: ${r.agents ? r.agents.join(', ') || 'none' : `unknown (${r.errors.agents ?? 'no answer'})`}`)
     if (r.lacks.length) lines.push(`  host-version limits: its Orca does not list ${r.lacks.join(', ')}`)
   }
-  lines.push('Start work on a paired host only when the user or your lead chose it: orca-flow dispatch --on <name> ...; `orca-flow capacity --on <name>` gives that host\'s verdict.')
+  lines.push('Only a coordinator places work on a paired host, and only when the user chose it: orca-flow dispatch --role lead --on <name> ...; `orca-flow capacity --on <name>` gives that host\'s verdict.')
   return lines.join('\n')
 }
 

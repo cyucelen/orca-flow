@@ -232,22 +232,25 @@ test('end to end: `orca-flow dispatch --on caca --dry-run` and `orca-flow hosts`
     const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env })
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ features: { hosts: true } }))
 
-    const dry = run('dispatch', '--on', 'caca', '--dry-run', '--role', 'worker', '--kind', 'simple', '--worktree', 'new-top-level', '--repo', 'name:mono', '--spec', 'x')
+    const dry = run('dispatch', '--on', 'caca', '--dry-run', '--role', 'lead', '--kind', 'simple', '--worktree', 'new-top-level', '--repo', 'name:mono', '--spec', 'x')
     assert.equal(dry.status, 0, dry.stderr)
     const lines = dry.stdout.trim().split('\n')
-    assert.equal(lines[0], 'Would start on Claude Haiku on caca — simple task → Claude Haiku')
+    assert.equal(lines[0], 'Would start on Claude (default model) on caca — provider default model (none set for leads)')
     assert.equal(lines[1], "capacity: ok (caca's verdict: 6 GB free there after a 2 GB margin, 8 of 16 GB available; this machine's memory is not part of it)")
     assert.match(lines[2], /^caca: Orca 1\.4\.232\. The model is not verified there/)
-    assert.equal(lines[3], `${join(dir, 'orca')} orchestration worker-start --on env-caca --worktree new-top-level --spec x --repo name:mono --agent claude --model haiku --json`)
+    assert.equal(lines[3], `${join(dir, 'orca')} orchestration worker-start --on env-caca --worktree new-top-level --spec x --repo name:mono --agent claude --json`)
 
     const hosts = run('hosts')
     assert.equal(hosts.status, 0, hosts.stderr)
     assert.match(hosts.stdout, /^This machine and 1 paired host:\nthis machine: reachable · Orca 1\.4\.263 · RAM 20 of 64 GB available · 2 worktrees\n {2}agents: claude, codex\ncaca: reachable · Orca 1\.4\.232 · RAM 8 of 16 GB available · 1 worktree · takes remote workers\n/)
     assert.doesNotMatch(dry.stdout + hosts.stdout, /10\.1\.2\.3/)
 
-    const unknown = run('dispatch', '--on', 'nope', '--role', 'worker', '--worktree', 'new-top-level', '--repo', 'name:mono', '--spec', 'x')
+    const unknown = run('dispatch', '--on', 'nope', '--role', 'lead', '--worktree', 'new-top-level', '--repo', 'name:mono', '--spec', 'x')
     assert.equal(unknown.status, 3)
     assert.match(unknown.stderr, /no paired host "nope"\. Paired hosts: caca\./)
+    const worker = run('dispatch', '--on', 'caca', '--role', 'worker', '--worktree', 'new-top-level', '--repo', 'name:mono', '--spec', 'x')
+    assert.equal(worker.status, 1)
+    assert.equal(worker.stderr.trim(), 'Only a lead starts on a paired host: a coordinator starts the lead there (--role lead), and its workers run with it.')
     const cap = run('capacity', '--on', 'caca', '--repo', 'mono')
     assert.equal(cap.status, 0, cap.stderr)
     assert.match(cap.stdout, /^host: caca .*\nverdict: ok\nfree: 6 GB/)
@@ -268,7 +271,7 @@ test('Paired hosts switch off: `hosts`, `dispatch --on` and `capacity --on` refu
     const line = 'Paired hosts is off (Orca Flow Settings → Features); nothing started.'
     for (const config of [null, { features: { hosts: false } }, { features: { hosts: 'true' } }]) {
       if (config) writeFileSync(join(dir, 'config.json'), JSON.stringify(config))
-      for (const args of [['hosts'], ['dispatch', '--on', 'caca', '--role', 'worker', '--worktree', 'new-top-level', '--repo', 'name:mono', '--spec', 'x'], ['capacity', '--on', 'caca']]) {
+      for (const args of [['hosts'], ['dispatch', '--on', 'caca', '--role', 'lead', '--worktree', 'new-top-level', '--repo', 'name:mono', '--spec', 'x'], ['capacity', '--on', 'caca']]) {
         const r = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env })
         assert.equal(r.status, 1, args.join(' '))
         assert.equal(r.stderr.trim(), line)

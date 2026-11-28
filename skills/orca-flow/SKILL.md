@@ -252,20 +252,30 @@ yes-or-no ask (`Needs your yes`); never stop one without the user's yes.
 
 ### Paired hosts
 
-Orca can pair other machines (servers) with this one. Start work on a paired host only when the
-user, or your lead on the user's word, chose that host ("run it on caca, it has more RAM"). Never
-move work there on your own: not when the gate here says no, not to spread load. When the gate
-says no here, queue or offer what frees room as usual; you may add in one line that a paired host
-has room, and the user decides.
+Orca can pair other machines (servers) with this one. Rules:
+
+- Coordinators always run on this Mac.
+- Only a coordinator places work on a paired host, and only when the user chose that host ("run it
+  on caca, it has more RAM"). Never move work there on your own: not when the gate here says no,
+  not to spread load. When the gate says no here, queue or offer what frees room as usual; you may
+  add in one line that a paired host has room, and the user decides.
+- It does that by starting a **lead** there: `--role lead --worktree new-top-level --repo <project
+  on that host>` (or an exact selector of an existing worktree there). Never a worker.
+- That lead works in its worktree and starts its own workers there with `--worktree current`, no
+  `--on`. A lead never uses `--on`; a lead that wants work on another host asks its coordinator
+  for a new workstream there.
+- On a paired host Orca Flow is installed too, so its lead has this skill. Its `orca-flow` commands
+  talk to that host's own Orca: its `current`, its capacity and its workers are the host's. Its run
+  and mailbox stay on this Mac, so it reports to its coordinator as usual.
 
 ```sh
-orca-flow hosts                                  # this machine and each paired host
-orca-flow capacity --on <host> --repo <name>     # that host's verdict
-orca-flow dispatch --on <host> --role worker --kind normal --worktree new-top-level \
-  --repo <a project on that host> --task-title "<outcome>" --spec-file -
+orca-flow hosts                                  # this machine and each paired host (anyone, read-only)
+orca-flow capacity --on <host> --repo <name>     # that host's verdict (anyone, read-only)
+orca-flow dispatch --on <host> --role lead --worktree new-top-level \
+  --repo <a project on that host> --keep-open --task-title "<outcome>" --spec-file -
 ```
 
-`--on` (and `hosts`) need the Paired hosts switch on (Orca Flow Settings → Features); off, they refuse and start nothing. `--on` takes the host's name or environment id. `--worktree current` (or none) is this machine's
+`--on` (and `hosts`) need the Paired hosts switch on (Orca Flow Settings → Features); off, they refuse and start nothing. `dispatch --on` without `--role lead` is refused (exit 1, nothing started). `--on` takes the host's name or environment id. `--worktree current` (or none) is this machine's
 worktree and is refused: use `new-top-level` or `new-child` with `--repo` naming a project on that
 host (`orca repo list --environment <host>`), or an exact selector (`id:`, `path:`, `name:`,
 `branch:`, `identity:`) of a worktree there. Before anything starts, dispatch checks read-only that
@@ -274,7 +284,7 @@ installed there, and that host's memory has room; this machine's gate does not r
 unknown host or a failed check; exit 2: no room there, or its memory could not be read. Nothing
 starts on a refusal. The model and effort pass through unverified (Orca lists no models for
 another host) and the agent runs on that host's own account. The Run and your mailbox stay here:
-the worker reports to you as usual; address it by its dispatch id. A `--retry-of` of a start on a
+the lead reports to you as usual; address it by its dispatch id. A `--retry-of` of a lead start on a
 host needs `--on` again (Orca does not carry the placement over).
 
 Reading `orca-flow hosts`: `unavailable` means it cannot be reached now, so nothing starts there;
@@ -422,5 +432,6 @@ to ask what one of your words means.
   investigate it yourself.
 - Release or close workers; Orca does that.
 - Remove a worktree without the user's yes.
-- Start work on a paired host nobody chose, or move a running session between hosts.
+- Start work on a paired host nobody chose, start anything there but a lead (a lead never uses
+  `--on`), run a coordinator anywhere but this Mac, or move a running session between hosts.
 - Poll workers or run watch scripts.

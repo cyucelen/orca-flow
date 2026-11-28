@@ -939,7 +939,7 @@ export function hostsCard(snap: Pick<Snapshot, 'hosts' | 'rows' | 'capacity'>, u
   const right = several ? 'most free RAM first' : checked ? `checked ${Math.max(0, Math.round((ui.now - checked) / 1000)) < 60 ? `${Math.max(0, Math.round((ui.now - checked) / 1000))} s` : ago(checked, ui.now)} ago` : 'checking…'
   // The host on top of the list (most free RAM, with several) is the one to name.
   const up = hosts.find((h) => h.kind === 'paired' && h.state === 'reachable')
-  const how = up ? `<div class="hhow">To start work there, tell a coordinator or lead: "do it on ${esc(up.name)}". Flow never moves work to another host by itself.</div>` : ''
+  const how = up ? `<div class="hhow">To start work there, tell a coordinator: "do it on ${esc(up.name)}". Flow never moves work to another host by itself.</div>` : ''
   return `<div class="hosts" role="region" aria-label="Hosts"><div class="hhead"><span class="label">Hosts</span><span class="hright">${esc(right)}</span></div>${hosts.map((h) => `<div class="hentry">${entry(h)}</div>`).join('<div class="hsep"></div>')}${how}</div>`
 }
 
