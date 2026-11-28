@@ -1951,7 +1951,7 @@ test("remote rows read nothing local: no summary, card, transcript or plugin id;
   assert.deepEqual(main.remoteRowsOf(remoteOf([{ ...twin(), worktreeId: undefined }]), [], [], noLineage), [])
 })
 
-test('a worker a local lead dispatched to caca nests under that lead when its record names its host and pane (field names unverified)', async () => {
+test('a worker a local lead dispatched to caca nests under that lead when a record names its host and pane (checked: `projection.host.id` is `local` on a local record)', async () => {
   const { loadLineage } = await import('./coordinators.ts')
   const coordinators = [{ key: 'alpha', name: 'alpha', repos: [], about: '', dir: '/c/alpha', workspaceId: null, sessions: { version: 1, current: 'c', members: [{ id: 'c', terminals: ['term-coord'], panes: ['p:coord'] }] } }] as any
   const local = main.fromPs([
@@ -1959,7 +1959,7 @@ test('a worker a local lead dispatched to caca nests under that lead when its re
     { identity: { key: 'w' }, displayName: 'checkout', repo: 'shop', agents: [{ paneKey: 'p:lead', state: 'working' }] }
   ])
   const workerList: string[][] = []
-  // UNVERIFIED: `projection.host.id` is what a local record carries (`local`); `paneKey` on a remote record is a guess.
+  // A record that names its host and pane (a real host exposes neither: see the fixture-shaped tests below).
   const workers = [
     { taskId: 't-lead', agentTerminalHandle: 'term-lead', workerState: 'running', terminalState: 'retained', dispatchId: 'd-lead', projection: { host: { kind: 'local', id: 'local' }, parent: null } },
     { taskId: 't-remote', agentTerminalHandle: 'term-lead-twin', workerState: 'running', terminalState: 'active', dispatchId: 'd-remote', paneKey: 'tab1:leaf1', projection: { host: { kind: 'runtime', id: 'runtime:env-caca' }, parent: { taskId: 't-lead' } } },
@@ -1990,6 +1990,121 @@ test('a worker a local lead dispatched to caca nests under that lead when its re
   // The local lead keeps its own place: the remote namesake changes nothing for it.
   const localLead = assignCoordinators(local, coordinators, lineage)[1].agents[0]
   assert.deepEqual([localLead.coordinator, localLead.terminal], ['alpha', 'term-lead'])
+})
+
+// ---------- a lead started on a paired host (shapes trimmed from the real `worker-list` and `worktree ps`) ----------
+
+const RUN = 'run_a889df472bce'
+const ENV = '24505fd1-88f7-4957-b5ce-ed901a84fc7b'
+const LEAD_DISPATCH = 'ctx_9f6329b22dba'
+const LEAD_HANDLE = 'term_25ca8ab2-dfb9-4268-8eae-65ae23bbd0ed'
+const LEAD_PANE = 'ccc816d3-ca7c-44ee-bb0f-ba480615d041:e194801e-0798-45ee-88e3-e51f4b45e698'
+const CACA_HOST = { id: `runtime:${ENV}`, name: 'caca' }
+/** this Mac's row for the caca lead: only `server`, no terminal, state projection or resource */
+const localRemoteRow = (over: object = {}) => ({ dispatchId: LEAD_DISPATCH, taskId: 'task_101173c65eb1', runId: RUN, workerState: 'succeeded', dispatchStatus: 'completed', agentTerminalHandle: null, terminalState: null, resource: null, server: { environmentId: ENV, name: 'caca', asOf: '2026-11-28T22:27:43Z' }, ...over })
+/** caca's own record of that dispatch, as `worker-list --run … --on … --full` returns it */
+const hostRecord = (over: object = {}) => ({ dispatchId: LEAD_DISPATCH, taskId: 'task_101173c65eb1', runId: RUN, workerState: 'succeeded', dispatchStatus: 'completed', agentTerminalHandle: LEAD_HANDLE, terminalState: 'retained', projection: { dispatchId: LEAD_DISPATCH, runId: RUN, parent: null, host: { kind: 'local', id: 'local' } }, ...over })
+/** caca's `worktree ps`: the lead's standalone workspace (parent is a `peer:` conversation) and four manual claude agents */
+const cacaPs = (): main.PsWorktree[] => [
+  { hostId: 'local', worktreeId: '529d5f6d::/home/cacaking/orca/rpg-xp-rocket-hideout', path: '/home/cacaking/orca/rpg-xp-rocket-hideout', repo: 'rpg-xp-rocket-hideout', branch: '', displayName: 'rpg-xp-rocket-hideout', parentWorktreeId: null, workspaceLineage: null, liveTerminalCount: 1,
+    agents: [{ paneKey: LEAD_PANE, address: LEAD_HANDLE, parentPaneKey: 'peer:peerconv_b754adb319b9', state: 'done', agentType: 'codex', conversationName: 'worker-task_101173c65eb1', orcaSessionId: '16766074' }] } as any,
+  { hostId: 'local', worktreeId: '27037b67::/home/cacaking/reputation', path: '/home/cacaking/reputation', repo: 'reputation', branch: 'refs/heads/main', displayName: 'reputation', parentWorktreeId: null, liveTerminalCount: 4,
+    agents: ['719a', 'fa07', '3e17', 'b873'].map((p, i) => ({ paneKey: `${p}:pane${i}`, address: `term_manual${i}`, parentPaneKey: null, state: 'done', agentType: 'claude' })) } as any
+]
+const coordAlpha = () => [{ key: 'alpha', name: 'alpha', repos: [], about: '', dir: '/c/alpha', workspaceId: null, sessions: { version: 1, current: 'c', members: [{ id: 'c', terminals: ['term-coord'], panes: ['p:coord'] }] } }] as any
+const localAlpha = () => main.fromPs([{ identity: { key: 'home' }, displayName: 'alpha', repo: 'alpha', path: '/c/alpha', agents: [{ paneKey: 'p:coord', state: 'working' }] }])
+type Calls = string[][]
+const federation = (opts: { local?: object[]; host?: (args: string[]) => any; calls?: Calls } = {}) => async (args: string[]) => {
+  opts.calls?.push(args)
+  if (args[0] === 'terminal' && args[1] === 'list') return { terminals: [{ handle: 'term-coord', tabId: 'p', leafId: 'coord' }] }
+  if (args[1] === 'run-list') return { runs: [{ id: RUN, coordinator_handle: 'term-coord' }] }
+  if (args[1] === 'worker-list' && args.includes('--on')) { if (!opts.host) throw new Error('unknown option --on'); return opts.host(args) }
+  if (args[1] === 'worker-list') return { workers: opts.local ?? [localRemoteRow()] }
+  throw new Error(`unexpected ${args.join(' ')}`)
+}
+const cacaRows = (lineage: any, ps = cacaPs(), local = localAlpha()) => main.remoteRowsOf({ ...remoteOf([]), worktrees: [{ host: { ...CACA_HOST, stale: false, seenAt: 1 }, worktrees: relabelWorktrees(ps, CACA_HOST) }] }, local, coordAlpha(), lineage)
+const leadOf = (rows: ReturnType<typeof main.remoteRowsOf>) => rows.flatMap((r) => r.agents).find((a) => a.paneKey === `${CACA_HOST.id}|${LEAD_PANE}`)!
+const load = async (run: any) => (await import('./coordinators.ts')).loadLineage(run, 1_000_000, true, { includeRemote: true })
+
+test('the caca lead nests under the coordinator that owns its run, open and after it succeeded; the manual agents stay under You', async () => {
+  for (const state of ['running', 'succeeded']) {
+    const calls: Calls = []
+    const lineage = await load(federation({ calls, host: () => ({ workers: [hostRecord({ workerState: state })] }) }))
+    assert.deepEqual(calls.filter((c) => c.includes('--on')), [['orchestration', 'worker-list', '--run', RUN, '--on', ENV, '--full']])
+    assert.equal(lineage.dispatchIdOf?.size, 0) // routes and token links read local panes only
+    assert.deepEqual(lineage.hostDispatchOf?.get(`${CACA_HOST.id}|${LEAD_HANDLE}`), { dispatcher: 'term-coord', state: state === 'running' ? 'open' : 'settled' })
+    const rows = cacaRows(lineage)
+    const lead = leadOf(rows)
+    assert.deepEqual([lead.coordinator, lead.leadPane, lead.dispatch], ['alpha', null, state === 'running' ? 'open' : 'settled'])
+    const others = rows.flatMap((r) => r.agents).filter((a) => a !== lead)
+    assert.equal(others.length, 4)
+    assert.ok(others.every((a) => a.coordinator === 'you' && a.leadPane === null && a.dispatch === null))
+    assert.equal(rows.flatMap((r) => r.agents).length, 5) // no duplicate rows
+  }
+})
+
+test('the caca lead nests under the local lead that dispatched it, through the parent task', async () => {
+  const local = main.fromPs([
+    { identity: { key: 'home' }, displayName: 'alpha', repo: 'alpha', path: '/c/alpha', agents: [{ paneKey: 'p:coord', state: 'working' }] },
+    { identity: { key: 'w' }, displayName: 'checkout', repo: 'shop', agents: [{ paneKey: 'p:lead', state: 'working' }] }
+  ])
+  const base = federation({ local: [{ taskId: 't-lead', workerState: 'running', agentTerminalHandle: 'term-lead', terminalState: 'retained', dispatchId: 'd-lead', runId: RUN, projection: { host: { id: 'local' }, parent: null } }, localRemoteRow()], host: () => ({ workers: [hostRecord({ projection: { parent: { taskId: 't-lead' }, host: { id: 'local' } } })] }) })
+  const run = async (args: string[]) => args[0] === 'terminal' ? { terminals: [{ handle: 'term-coord', tabId: 'p', leafId: 'coord' }, { handle: 'term-lead', tabId: 'p', leafId: 'lead' }] } : base(args)
+  const lead = leadOf(cacaRows(await load(run), cacaPs(), local))
+  assert.deepEqual([lead.coordinator, lead.leadPane], ['alpha', 'p:lead'])
+  assert.equal(assignCoordinators(local, coordAlpha(), await load(run))[1].agents[0].coordinator, 'alpha') // the local lead is unchanged
+})
+
+test('a host record for another dispatch, run or environment is ignored', async () => {
+  for (const bad of [{ dispatchId: 'ctx_other' }, { runId: 'run_eddf7d2d31df' }]) {
+    const lineage = await load(federation({ host: () => ({ workers: [hostRecord(bad)] }) }))
+    assert.equal(lineage.hostDispatchOf?.size, 0)
+    assert.equal(leadOf(cacaRows(lineage)).coordinator, 'you')
+  }
+  // The row is another environment's: the host asked for it answers nothing that matches.
+  const lineage = await load(federation({ local: [localRemoteRow({ server: { environmentId: 'other-env', name: 'other' } })], host: (args) => ({ workers: args[5] === 'other-env' ? [] : [hostRecord()] }) }))
+  assert.equal(lineage.hostDispatchOf?.size, 0)
+})
+
+test("two agents on the host with the lead's address, or none, link nothing", async () => {
+  const lineage = await load(federation({ host: () => ({ workers: [hostRecord()] }) }))
+  assert.equal(leadOf(cacaRows(lineage)).coordinator, 'alpha')
+  const twice = cacaPs()
+  twice[1].agents![0] = { ...twice[1].agents![0], address: LEAD_HANDLE }
+  assert.equal(leadOf(cacaRows(lineage, twice)).coordinator, 'you')
+  const none = cacaPs()
+  none[0].agents![0] = { ...none[0].agents![0], address: 'term_other' }
+  assert.equal(leadOf(cacaRows(lineage, none)).coordinator, 'you')
+})
+
+test('a missed host read keeps the last verified link until a successful answer without it drops it', async () => {
+  let answer: () => any = () => ({ workers: [hostRecord()] })
+  const run = federation({ host: () => answer() })
+  assert.equal(leadOf(cacaRows(await load(run))).coordinator, 'alpha')
+  answer = () => { throw new Error('host unreachable') }
+  assert.equal(leadOf(cacaRows(await load(run))).coordinator, 'alpha')
+  answer = () => ({ workers: [] })
+  assert.equal(leadOf(cacaRows(await load(run))).coordinator, 'you')
+  answer = () => { throw new Error('host unreachable') }
+  assert.equal(leadOf(cacaRows(await load(run))).coordinator, 'you')
+})
+
+test('an older Orca (no `server`) or an older host (no --on, no handle) behaves as before, and asks nothing extra', async () => {
+  const { loadLineage } = await import('./coordinators.ts')
+  const calls: Calls = []
+  const noServer = await load(federation({ calls, local: [localRemoteRow({ server: undefined })], host: () => ({ workers: [hostRecord()] }) }))
+  assert.ok(!calls.some((c) => c.includes('--on')))
+  assert.equal(noServer.hostDispatchOf?.size, 0)
+  calls.length = 0
+  await loadLineage(federation({ calls, host: () => ({ workers: [hostRecord()] }) }), 1_000_000, true) // no paired host
+  assert.ok(!calls.some((c) => c.includes('--on') || c.includes('--include-remote')))
+  const failing = await load(federation({ host: () => { throw new Error('unknown option --on') } }))
+  assert.equal(failing.hostDispatchOf?.size, 0)
+  assert.equal(leadOf(cacaRows(failing)).coordinator, 'you')
+  const bare = await load(federation({ host: () => ({ workers: [hostRecord({ agentTerminalHandle: undefined })] }) }))
+  assert.equal(bare.hostDispatchOf?.size, 0)
+  const released = await load(federation({ host: () => ({ workers: [hostRecord({ terminalState: 'released' })] }) }))
+  assert.equal(released.hostDispatchOf?.size, 0)
 })
 
 test('no paired host (no poller data, an empty or failing environment list): the snapshot is what it was without hosts', async () => {

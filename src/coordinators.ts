@@ -12,7 +12,7 @@ import type { Coordinator, CoordinatorSessions, LinearSent, Look, WorkspaceRow }
 
 import { conversationRows, memberRows, terminalPane, unambiguousSession, validSessions } from './coordinator-sessions.ts'
 import { bootstrapCoordinator } from './coordinator-bootstrap.ts'
-import { hostKey, LOCAL_HOST } from '../skills/orca-flow/scripts/hosts.mjs'
+import { hostIdOf, hostKey, LOCAL_HOST } from '../skills/orca-flow/scripts/hosts.mjs'
 
 export const COORDINATOR_HOME = join(homedir(), 'orca', 'coordinators')
 export const COORDINATOR_FILE = 'coordinator.json'
@@ -89,6 +89,12 @@ export type Lineage = {
   dispatchOf?: Map<string, 'open' | 'settled'>
   /** worker pane -> its dispatch id (an open one when it has one), to find how it was routed */
   dispatchIdOf?: Map<string, string>
+  /**
+   * A worker running on a paired host, verified by that host's own record of it: `hostKey(hostId,
+   * terminal handle on the host)` -> who dispatched it and whether its dispatch is open. The handle is
+   * the host's, so remoteRowsOf joins it to a host agent only by that agent's `address`.
+   */
+  hostDispatchOf?: Map<string, { dispatcher: string; state: 'open' | 'settled' }>
 }
 
 /** Dispatch states after which the agent no longer holds its task: it reported, or was ended. */
@@ -292,10 +298,11 @@ export function dirOfTerminalRecord(t: { worktreePath?: string; worktreeId?: str
  */
 /**
  * Pure: the pane of a worker that runs on a paired host, re-keyed to that host as its rows are
- * (`hostKey`), or null for a worker of this machine or one whose record names no pane.
- * UNVERIFIED field names: no remote worker existed to look at. `projection.host.id` is checked on a
- * local record (`local` there); the pane fields are guesses, so a remote worker none of them names
- * simply stays with 'you' (never matched to a local pane by its title or name).
+ * (`hostKey`), or null for a worker of this machine or one whose record names no pane. A dispatch
+ * record of this machine for a remote worker (checked on Orca with `server`) carries no pane at all;
+ * those are joined by the host's own record instead (hostRecordsOf). This stays only for a record
+ * that does name its pane; one that does not simply stays with 'you' (never matched to a local pane
+ * by its title or name).
  */
 export function remoteWorkerPane(w: any): string | null {
   const hostId = remoteWorkerHost(w)
@@ -304,10 +311,40 @@ export function remoteWorkerPane(w: any): string | null {
   return typeof pane === 'string' && pane ? hostKey(hostId, pane) : null
 }
 
-/** The paired host a worker record runs on (`projection.host.id`, checked: `local` here), else null. */
+/** The paired host a worker record runs on (`projection.host.id`, `local` on this machine's own records), else null. */
 export function remoteWorkerHost(w: any): string | null {
   const hostId = w?.projection?.host?.id ?? w?.hostId ?? null
   return typeof hostId === 'string' && hostId && hostId !== LOCAL_HOST ? hostId : null
+}
+
+/** What a paired host's own worker record says about one dispatch of ours. */
+type HostRecord = { dispatchId: string; terminal: string; state: unknown; terminalState: unknown; parentTask: string | undefined }
+
+/** Checked on caca: the host's records for the last verified answer, per `run|environmentId`, until a newer answer replaces them. */
+const hostRecords = new Map<string, HostRecord[]>()
+const HOST_READ_MS = 8_000
+
+/**
+ * The host's own records of the dispatches this machine's run listing shows for `environmentId`
+ * (`worker-list --run <run> --on <environmentId> --full`). Only a record with the same run id and a
+ * dispatch id this run lists for that environment counts, and only when it names the host's terminal
+ * handle (an older host does not). A failed read reuses the last verified answer.
+ */
+async function hostRecordsOf(run: Run, runId: string, environmentId: string, dispatchIds: Set<string>): Promise<HostRecord[]> {
+  const key = `${runId}|${environmentId}`
+  let listed: any
+  try { listed = await run(['orchestration', 'worker-list', '--run', runId, '--on', environmentId, '--full'], { timeoutMs: HOST_READ_MS }) } catch { return hostRecords.get(key) ?? [] }
+  if (!Array.isArray(listed?.workers)) return hostRecords.get(key) ?? []
+  const records: HostRecord[] = []
+  for (const w of listed.workers) {
+    if (w?.runId !== runId || typeof w.dispatchId !== 'string' || !dispatchIds.has(w.dispatchId)) continue
+    if (typeof w.agentTerminalHandle !== 'string' || !w.agentTerminalHandle) continue
+    const parent = w.projection?.parent?.taskId
+    records.push({ dispatchId: w.dispatchId, terminal: w.agentTerminalHandle, state: w.workerState ?? w.state, terminalState: w.terminalState, parentTask: typeof parent === 'string' ? parent : undefined })
+  }
+  if (records.length) hostRecords.set(key, records)
+  else hostRecords.delete(key)
+  return records
 }
 
 /**
@@ -315,6 +352,10 @@ export function remoteWorkerHost(w: any): string | null {
  * worker-list for workers on paired hosts too; one whose pane is known (remoteWorkerPane) nests under
  * the local lead or coordinator that dispatched it. It gets no dispatch id: the token-speed links and
  * routes read local panes only.
+ *
+ * This machine's record of a worker started on a paired host has no terminal or state (only `server`),
+ * so the host's own record of that dispatch (hostRecordsOf) stands in for them. That worker lands in
+ * `hostDispatchOf` under the host's terminal handle; remoteRowsOf joins it to a host agent by address.
  */
 export async function loadLineage(run: Run, now = Date.now(), force = false, opts: { includeRemote?: boolean } = {}): Promise<Lineage> {
   const [terminals, runs] = await Promise.all([run(['terminal', 'list']), run(['orchestration', 'run-list', '--limit', '30', '--full'])])
@@ -325,6 +366,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
   const dispatcherOf = new Map<string, string>()
   const dispatchOf = new Map<string, 'open' | 'settled'>()
   const dispatchIdOf = new Map<string, string>()
+  const hostDispatchOf = new Map<string, { dispatcher: string; state: 'open' | 'settled' }>()
   const coordinating = new Set<string>()
   for (const r of runs.runs ?? []) {
     const handle: string | null = r.coordinator_handle
@@ -332,7 +374,24 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
     const listed = await run(['orchestration', 'worker-list', '--run', r.id, '--full', ...(opts.includeRemote ? ['--include-remote'] : [])]).catch(() => null)
     if (!listed) continue
     // The full record names fields differently from the concise one: read both.
-    const rows = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, remote: remoteWorkerHost(w) !== null, remotePane: remoteWorkerPane(w) }))
+    type Row = { terminal: any; state: any; terminalState: any; taskId: any; dispatchId: any; parentTask: any; remote: boolean; remotePane: string | null; hostPane: string | null }
+    const rows: Row[] = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, remote: remoteWorkerHost(w) !== null, remotePane: remoteWorkerPane(w), hostPane: null }))
+    if (opts.includeRemote) {
+      // One read per (run, host) for the workers this machine only knows by `server`.
+      const byEnv = new Map<string, Map<string, Row>>()
+      ;(listed.workers ?? []).forEach((w: any, i: number) => {
+        const env = w?.server?.environmentId
+        if (typeof env !== 'string' || !env || typeof w.dispatchId !== 'string') return
+        if (!byEnv.has(env)) byEnv.set(env, new Map())
+        byEnv.get(env)!.set(w.dispatchId, rows[i])
+      })
+      for (const [env, mine] of byEnv) {
+        for (const rec of await hostRecordsOf(run, r.id, env, new Set(mine.keys()))) {
+          const row = mine.get(rec.dispatchId)!
+          Object.assign(row, { terminal: rec.terminal, state: rec.state, terminalState: rec.terminalState, parentTask: rec.parentTask, remote: true, remotePane: null, hostPane: hostKey(hostIdOf(env), rec.terminal) })
+        }
+      }
+    }
     const active = rows.filter((w: any) => w.terminal && w.terminalState !== 'released')
     if (active.length === 0) {
       // A new run gets its first worker a moment after it is created; only an older one is quiet.
@@ -344,16 +403,22 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
     // A task can have several dispatches (retries, follow-ups): prefer one whose terminal is open.
     const terminalOfTask = new Map<string, string>()
     for (const w of rows) {
-      if (typeof w.taskId !== 'string' || !w.terminal) continue
+      if (typeof w.taskId !== 'string' || !w.terminal || w.hostPane) continue
       const open = paneOf.has(w.terminal) && w.terminalState !== 'released'
       if (open || !terminalOfTask.has(w.taskId)) terminalOfTask.set(w.taskId, w.terminal)
     }
     for (const w of active) {
       // A remote worker's terminal is the host's own handle, never in this machine's terminal list.
-      const pane = w.remote ? w.remotePane : paneOf.get(w.terminal)
+      const pane = w.hostPane ?? (w.remote ? w.remotePane : paneOf.get(w.terminal))
       if (!pane) continue
       const creator = typeof w.parentTask === 'string' ? terminalOfTask.get(w.parentTask) : undefined
-      dispatcherOf.set(pane, creator && creator !== w.terminal && paneOf.has(creator) ? creator : handle)
+      const dispatcher = creator && creator !== w.terminal && paneOf.has(creator) ? creator : handle
+      if (w.hostPane) {
+        // The host's handle is no pane here: remoteRowsOf joins it to the host's agent by address.
+        if (hostDispatchOf.get(pane)?.state !== 'open') hostDispatchOf.set(pane, { dispatcher, state: SETTLED.has(w.state) ? 'settled' : 'open' })
+        continue
+      }
+      dispatcherOf.set(pane, dispatcher)
       // A follow-up sent to a settled worker opens a new dispatch on the same terminal: any open one wins.
       if (dispatchOf.get(pane) !== 'open') {
         dispatchOf.set(pane, SETTLED.has(w.state) ? 'settled' : 'open')
@@ -372,7 +437,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
     const dir = dirOfClosed.get(handle)
     if (dir) dirOfTerminal.set(handle, dir)
   }
-  return { dispatcherOf, paneOf, dirOfTerminal, dispatchOf, dispatchIdOf, runs: (runs.runs ?? []).filter((r: any) => r.coordinator_handle).map((r: any) => ({ id: r.id, terminal: r.coordinator_handle })) }
+  return { dispatcherOf, paneOf, dirOfTerminal, dispatchOf, dispatchIdOf, hostDispatchOf, runs: (runs.runs ?? []).filter((r: any) => r.coordinator_handle).map((r: any) => ({ id: r.id, terminal: r.coordinator_handle })) }
 }
 
 /** Changes a coordinator's look in its file, keeping everything else. */

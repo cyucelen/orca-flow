@@ -65,6 +65,12 @@ Checked read-only on 2026-11-28 with this machine on Orca 1.4.263 and caca on 1.
   `--keep-open` goes to a host whose Orca does not list `worker-keep-open`. Orca's own docs say an
   Orca too old for mail between hosts answers `server_mail_unsupported`, and one too old to nest
   across machines starts a `new-child` worker top-level with a warning in the receipt.
+- A lead started on a host shows under the coordinator that owns its run (or the local lead that
+  dispatched it), open or finished. This machine's own record of it has only `server`, so Flow asks
+  the host for its record of that dispatch (`worker-list --run <run> --on <host> --full`, read-only,
+  one call per run and host) and joins its terminal handle to the host agent with that exact `address`;
+  none or several such agents, a record for another run or dispatch, or a host whose Orca has no
+  `--on` or gives no handle leaves the agent under You. A missed read keeps the last verified link.
 - Orca lists no models for another host: the model and effort pass through unverified, and the
   agent runs on that host's own account.
 - The plugin API's `workspace.list` does not list a paired host's workspaces, so the sidebar
