@@ -81,9 +81,13 @@ Checked read-only on 2026-11-28 with this machine on Orca 1.4.263 and caca on 1.
   since two hosts may share a name. This was checked only with refused calls against host names
   that do not exist; no worker was started on caca.
 
-## Not supported
+## Sleep on a paired host
 
-Supported next to these: right-click a paired host's agent and choose Sleep. It closes that one terminal on that host (checked fresh against the host's own terminal list; refused when it cannot find exactly one).
+Right-click a paired host's agent and choose Sleep: it closes that one terminal on that host. Flow
+checks the host and agent again first, lists that worktree's terminals on the host, and refuses
+when it cannot find exactly one. Every other action on a paired host's agent stays unavailable.
+
+## Not supported
 
 - Moving a live session (a running lead or worker) from one host to another.
 - Automatic placement: Orca Flow never picks a host, and never moves work to a host when this
