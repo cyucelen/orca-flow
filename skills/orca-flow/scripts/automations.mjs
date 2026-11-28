@@ -8,13 +8,23 @@
 // - `orca automations list --json`: result.automations[] {id, name, prompt, agentId, enabled, rrule (RFC 5545
 //   or a cron), timezone, nextRunAt, lastRunAt, runContext {projectId, path, repoId}, sourceContext {projectId}}.
 // - `orca automations runs --json [--limit n]`: result.runs[] {id, automationId, runNumber, status, trigger
-//   ('scheduled' | 'manual', a string on 1.4.263; `trigger.kind` is read too), error, createdAt, startedAt}.
+//   ('scheduled' | 'manual', a string on 1.4.263; `trigger.kind` is read too), error, createdAt, startedAt,
+//   sessionKind, terminalPaneKey}. `terminalPaneKey` is the run session's pane key as `orca worktree ps` lists it
+//   (agents[].paneKey): the one durable link from a run to its session. Only newer Orca fills it (caca: runs >= 187;
+//   this Mac: 1 of 51); null on legacy runs. Titles, prompts and worktrees are never a link.
 // - `orca project list --json`: result.projects[] {id: 'github:owner/repo' | 'repo:<id>', displayName}.
 // - Every automations command takes `--environment <id>` for a paired host.
 import { findHost, hostKey, LOCAL_HOST, pairedHosts, PROBE_TIMEOUT_MS, safeReason } from './hosts.mjs'
 
 export const LOCAL = { id: LOCAL_HOST, name: 'this Mac' }
 export const RUNS_LIMIT = 20
+/**
+ * How many of a host's newest runs one read asks for (`runs --limit`, one page, newest first, at most 100). It is
+ * three times the 20 the card needs: a run session stays listed until it is closed, long after 20 newer runs
+ * started, and its pane key must still be known to take the session out of the chat tree. The poller also keeps
+ * the pane keys of earlier reads, so a run falling out of this window keeps its session attached.
+ */
+export const PANE_RUNS_LIMIT = 60
 export const NEEDS_YES = "Removing or creating an automation needs the user's yes: ask them, then pass --user-said-yes."
 export const HOSTS_OFF_NOTE = 'Paired hosts is off (Orca Flow Settings → Features): this Mac only.'
 
@@ -152,6 +162,16 @@ export function recentRuns(runs, automationId, n = 3) {
     .map((r) => ({ runNumber: typeof r.runNumber === 'number' ? r.runNumber : null, status: typeof r.status === 'string' ? r.status : 'unknown', trigger: triggerOf(r), at: timeOf(r) || null, error: r.error ? safeReason(r.error?.message ?? r.error) : null, workspaceId: typeof r.workspaceId === 'string' ? r.workspaceId : null }))
 }
 
+/**
+ * Pure: the runs that name their session's pane, as { automationId, runNumber, status, paneKey, at }. A run
+ * without `terminalPaneKey` (a legacy run) proves nothing about any session and is left out.
+ */
+export function paneRunsOf(runs) {
+  return (Array.isArray(runs) ? runs : [])
+    .filter((r) => typeof r?.automationId === 'string' && r.automationId && typeof r?.terminalPaneKey === 'string' && r.terminalPaneKey)
+    .map((r) => ({ automationId: r.automationId, runNumber: typeof r.runNumber === 'number' ? r.runNumber : null, status: typeof r.status === 'string' ? r.status : 'unknown', paneKey: r.terminalPaneKey, at: timeOf(r) || null }))
+}
+
 /** Pure: what happens to a missed run, in a few words ("a missed run catches up once within 12 h"). */
 export function missedRunInWords(policy, graceMinutes) {
   const grace = typeof graceMinutes === 'number' && graceMinutes > 0 ? (graceMinutes % 60 === 0 ? `${graceMinutes / 60} h` : `${graceMinutes} min`) : null
@@ -203,7 +223,7 @@ async function readHost(host, run) {
     const automations = Array.isArray(listed?.automations) ? listed.automations : []
     // Runs and projects only add detail: without them the list still reads, with the last run unknown.
     const [runs, projects] = await Promise.all([
-      run(['automations', 'runs', '--limit', String(RUNS_LIMIT), ...env]).then((r) => (Array.isArray(r?.runs) ? r.runs : []), () => null),
+      run(['automations', 'runs', '--limit', String(PANE_RUNS_LIMIT), ...env]).then((r) => (Array.isArray(r?.runs) ? r.runs : []), () => null),
       run(['project', 'list', ...env]).then((r) => (Array.isArray(r?.projects) ? r.projects : []), () => [])
     ])
     const items = automations.filter((a) => typeof a?.id === 'string').map((a) => ({
@@ -231,7 +251,7 @@ async function readHost(host, run) {
       sourceContext: a.sourceContext?.projectId ? { projectId: a.sourceContext.projectId } : null,
       owner: null
     }))
-    return { host: { id: host.id, name: host.name }, ok: true, items, projects }
+    return { host: { id: host.id, name: host.name }, ok: true, items, projects, paneRuns: runs ? paneRunsOf(runs) : null }
   } catch (e) {
     return { host: { id: host.id, name: host.name }, ok: false, error: safeReason(e), items: [], projects: [] }
   }

@@ -3,7 +3,7 @@
 // `orca-flow automations` command. Fakes only: no real Orca, no real host.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { automationRow, automationsCommand, lastRunOf, matchAutomations, NEEDS_YES, ownerOf, readAutomations, scheduleInWords } from '../skills/orca-flow/scripts/automations.mjs'
+import { automationRow, automationsCommand, lastRunOf, paneRunsOf, matchAutomations, NEEDS_YES, ownerOf, readAutomations, scheduleInWords } from '../skills/orca-flow/scripts/automations.mjs'
 import { pairedHosts } from '../skills/orca-flow/scripts/hosts.mjs'
 
 const NOW = Date.UTC(2026, 10, 28, 12, 0)
@@ -61,6 +61,18 @@ test('lastRunOf: the newest run of that automation, with status, trigger and tim
   assert.equal(lastRunOf(runs, 'b').trigger, 'scheduled', 'trigger.kind reads too')
   assert.equal(lastRunOf(runs, 'zz'), null)
   assert.equal(lastRunOf(undefined, 'a'), null)
+})
+
+test('paneRunsOf: only runs that name their session pane count; a legacy run proves nothing', () => {
+  const runs = [
+    { automationId: 'a', runNumber: 2, status: 'completed', startedAt: 20, terminalPaneKey: 'tab:leaf', terminalSessionId: 's' },
+    { automationId: 'a', runNumber: 1, status: 'completed', startedAt: 10, terminalPaneKey: null },
+    { automationId: 'a', runNumber: 0, status: 'completed', startedAt: 5 },
+    { runNumber: 9, terminalPaneKey: 'orphan:pane' },
+    { automationId: 'b', runNumber: 3, status: 'failed', createdAt: 30, terminalPaneKey: '' }
+  ]
+  assert.deepEqual(paneRunsOf(runs), [{ automationId: 'a', runNumber: 2, status: 'completed', paneKey: 'tab:leaf', at: 20 }])
+  assert.deepEqual(paneRunsOf(undefined), [])
 })
 
 // ---------- a fake machine with automations ----------
@@ -124,7 +136,7 @@ test('readAutomations: this Mac and a paired host, keyed by host; a failing host
   assert.equal(r.items[3].host.name, 'caca')
   assert.equal(r.items[0].lastRun.status, 'completed')
   assert.equal(r.items[0].promptStart.length, 80)
-  assert.ok(f.calls.some((c) => c[1] === 'runs' && c.includes('20')), 'the last 20 runs')
+  assert.ok(f.calls.some((c) => c[1] === 'runs' && c.includes('60')), 'the newest 60 runs (pane keys of run sessions)')
 })
 
 test('readAutomations: at most 2 hosts at once, and a hung call times out', async () => {

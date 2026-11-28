@@ -9,12 +9,17 @@ export type AutomationItem = {
   runs: RecentRun[]; missedRunPolicy: string | null; missedRunGraceMinutes: number | null
   projectId: string | null; path: string | null; runContext: { projectId?: string; path?: string }; sourceContext: { projectId: string } | null; owner: string | null
 }
-export type AutomationHost = { host: { id: string; name: string }; ok: boolean; error?: string; items: AutomationItem[]; projects: { id: string; displayName: string }[] }
+/** A run that names its session: `paneKey` is the host's own pane key (not namespaced), as `orca worktree ps` lists it. */
+export type PaneRun = { automationId: string; runNumber: number | null; status: string; paneKey: string; at: number | null }
+/** `paneRuns` is null when the runs read failed (then nothing is known, not "no runs"). */
+export type AutomationHost = { host: { id: string; name: string }; ok: boolean; error?: string; items: AutomationItem[]; projects: { id: string; displayName: string }[]; paneRuns?: PaneRun[] | null }
 export type AutomationsRead = { hosts: AutomationHost[]; items: AutomationItem[] }
 export type OwnerCoordinator = { name: string; repos?: string[]; dir?: string }
 export type AutomationRow = { id: string; name: string; host: string; hostId: string; owner: string | null; enabled: boolean; schedule: string; agent: string | null; lastRun: (Omit<AutomationRun, 'runNumber'> & { ago: string }) | null; nextRunAt: number | null; next: string; promptStart: string }
 export const LOCAL: { id: 'local'; name: string }
 export const RUNS_LIMIT: number
+export const PANE_RUNS_LIMIT: number
+export function paneRunsOf(runs: unknown): PaneRun[]
 export const NEEDS_YES: string
 export const HOSTS_OFF_NOTE: string
 export function ownerOf(automation: unknown, coordinators: OwnerCoordinator[], projects: { id: string; displayName: string }[]): string | null

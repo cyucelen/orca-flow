@@ -7,7 +7,7 @@ import { askKey } from './coordinator-sessions.ts'
 // open (what it is about, the ask at a glance, one button to jump); then the coordinators tree.
 // Characters carry everything: color = project, shape = role, face = state.
 import { approvalSummary } from './approval.ts'
-import type { AgentInfo, AutomationView, Bot, Capacity, CockpitStats, Coordinator, HostView, LinearData, LinearIssue, LookShape, Look, SkillReloadEntry, Snapshot, StartedGroup, UpdateState, WakeOutcome, WorkspaceRow } from './protocol.ts'
+import type { AgentInfo, AutomationPane, AutomationView, Bot, Capacity, CockpitStats, Coordinator, HostView, LinearData, LinearIssue, LookShape, Look, SkillReloadEntry, Snapshot, StartedGroup, UpdateState, WakeOutcome, WorkspaceRow } from './protocol.ts'
 import { AGY_WAITING_TIP, CODEX_WAITING_TIP, RELOAD_TIP, visibleReload } from './skill-reload.ts'
 import { mixedProviders, providerBadge, providerMark, providerOf } from './providers.ts'
 import { PROVIDER_LOGOS } from './provider-logos.ts'
@@ -960,6 +960,47 @@ export function automationsUnder(snap: Pick<Snapshot, 'features' | 'automations'
   return snap.automations!.filter((a) => (key === null ? !a.ownerKey || !known.has(a.ownerKey) : a.ownerKey === key))
 }
 
+/** An automation's run session: the automation it belongs to and the run (its host's pane key, number and status). */
+export type AttachedRun = { automation: AutomationView; pane: AutomationPane }
+
+/** The pane key the host itself lists: a paired host's rows carry it namespaced (`<host id>|<pane key>`, hostKey). */
+export const rawPane = (row: Pick<WorkspaceRow, 'host'>, paneKey: string): string =>
+  row.host && paneKey.startsWith(`${row.host.id}|`) ? paneKey.slice(row.host.id.length + 1) : paneKey
+
+/**
+ * A lookup from a session (its row and agent) to the automation run it is, or null. A session is an automation's run
+ * only by durable proof: its pane key equals the `terminalPaneKey` of a run of an automation ON THE SAME HOST (this
+ * Mac's rows against this Mac's automations, a paired host's rows, with the host's own pane key, against that host's).
+ * Never by title, prompt, worktree, agent or model, and never across hosts. A run without a pane key (a legacy run)
+ * proves nothing, and with Automations off (automationsOn) nothing is attached: every session stays in its place.
+ */
+export function attachedLookup(snap: Pick<Snapshot, 'features' | 'automations'>): (row: Pick<WorkspaceRow, 'host'>, a: Pick<AgentInfo, 'paneKey'>) => AttachedRun | null {
+  const byPane = new Map<string, AttachedRun>()
+  if (automationsOn(snap)) {
+    for (const automation of snap.automations!) for (const pane of automation.panes ?? []) {
+      const key = JSON.stringify([automation.host.id, pane.paneKey])
+      if (!byPane.has(key)) byPane.set(key, { automation, pane })
+    }
+  }
+  return (row, a) => (byPane.size ? byPane.get(JSON.stringify([row.host?.id ?? 'local', rawPane(row, a.paneKey)])) ?? null : null)
+}
+
+/**
+ * The session of an automation's newest run that is still listed on this Mac (its workspace and terminal), or null: the
+ * "Open last run" button opens it in place of the workspace alone. Only this Mac's: a paired host's sessions open from
+ * Orca's own sidebar (remoteRefusal), so its automations keep opening the workspace.
+ */
+export function runSession(snap: Pick<Snapshot, 'rows'>, a: Pick<AutomationView, 'host' | 'panes'>): { workspaceId: string; terminal: string } | null {
+  if (a.host.id !== 'local') return null
+  for (const pane of a.panes ?? []) {
+    for (const row of snap.rows) {
+      const agent = row.host ? undefined : row.agents.find((x) => x.paneKey === pane.paneKey && x.terminal)
+      if (agent) return { workspaceId: row.id, terminal: agent.terminal! }
+    }
+  }
+  return null
+}
+
 const pad2 = (n: number) => String(n).padStart(2, '0')
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -1248,7 +1289,7 @@ export function upNextOrder(snap: SnapLike): Placed[] {
   return [...queued.filter((p) => !laterAsk(p.a)), ...later]
 }
 
-function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[], ui: UiState, bots: Bot[] = [], autos: AutomationView[] = []): string {
+function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[], ui: UiState, bots: Bot[] = [], autos: AutomationView[] = [], attached: (row: WorkspaceRow, a: AgentInfo) => AttachedRun | null = () => null): string {
   if (placed.length === 0 && autos.length === 0) return ''
   const items = placed.map((p, i) => {
     const key = askKey(p.row, p.a)
@@ -1268,7 +1309,9 @@ function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[],
       ? tipped(character(c.look?.color ?? (c.repos.length === 1 ? colorOf(c.repos[0]) : NEUTRAL), c.look?.shape ?? 'pentagon', 'asks', 20, true, askKindOf(p.a)), ASK_TIP[askKindOf(p.a)], ASK_TONE[askKindOf(p.a)])
       : agentCharacter(p.a, p.row, all)
     const menu = c ? `coordinator:${c.key}` : `agent:${p.a.paneKey}`
-    const where = c ? !p.row.coordinatorMember ? 'coordinator' : `${p.a.agentType ?? 'Unknown provider'} · ${p.row.coordinatorMember === c.sessions?.current ? 'current session' : 'other session'}` : coordinatorName(p.a.coordinator, coordinators)
+    // An automation's run session names its automation and run in place of a coordinator it never had.
+    const run = c ? null : attached(p.row, p.a)
+    const where = run ? `${run.automation.name} · ${run.pane.runNumber !== null ? `run ${run.pane.runNumber}` : 'automation run'}` : c ? !p.row.coordinatorMember ? 'coordinator' : `${p.a.agentType ?? 'Unknown provider'} · ${p.row.coordinatorMember === c.sessions?.current ? 'current session' : 'other session'}` : coordinatorName(p.a.coordinator, coordinators)
     const head = `<button class="item" data-brief="${esc(key)}" data-menu="${esc(menu)}" aria-expanded="${open}">${who}<span class="t${open ? ' strong' : ''}">${esc(c ? c.name : nameOf(p.a, p.row))}</span><span class="r">${rowStatus(ui, menu) ?? `${hostLabel(p.row)}${esc(where)}${p.row.priority ? ` · ${p.row.priority}` : ''}`}</span></button>`
     if (!open) return head
     const about = aboutOf(p)
@@ -1571,9 +1614,11 @@ function treeRails(lines: TreeBlock['lines'], index: number, trunk: number): str
  * coordinator wakes up or goes to sleep. The tree holds every open session in its place: what runs,
  * done agents with work in flight, and finished ones (dimmed) that still hold a terminal.
  */
-function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'>, keepYou = false): TreeBlock[] {
+function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial<Snapshot>, 'features' | 'automations'>, keepYou = false): TreeBlock[] {
   const all = snap.rows.flatMap((r) => r.agents)
-  const placed: Placed[] = snap.rows.flatMap((row) => row.agents.map((a) => ({ a, row })))
+  // An automation's run session shows once, under its automation: never as a chat here (Up next still lists it when it waits on you).
+  const attached = attachedLookup(snap)
+  const placed: Placed[] = snap.rows.flatMap((row) => row.agents.filter((a) => !attached(row, a)).map((a) => ({ a, row })))
   // A closed folder conversation (folderRows: live === false) leaves the tree like every sleeping
   // lead, whatever state its last summary claimed, except while agents it leads are still open: it
   // stays drawn asleep at the head of their lane until they finish. Unknown liveness is not asleep.
@@ -1652,7 +1697,7 @@ export type ChatTarget = { key: string } & ({ coordinator: string } | { workspac
  * started coordinators, each with its team. A folded group's team
  * is hidden, so it takes no numbers. The panel's key handler and the worker's commands both read this.
  */
-export function chatTargets(snap: Pick<Snapshot, 'rows' | 'coordinators'>, folded: ReadonlySet<string> = new Set()): ChatTarget[] {
+export function chatTargets(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial<Snapshot>, 'features' | 'automations'>, folded: ReadonlySet<string> = new Set()): ChatTarget[] {
   // A paired host's row takes a number only when Orca can open it here (openId).
   const openable = snap.rows.some((r) => r.host && !r.openId) ? { ...snap, rows: snap.rows.filter((r) => !r.host || r.openId) } : snap
   return treeBlocks(openable).flatMap(({ c, lines, auxiliary }): ChatTarget[] => [
@@ -1771,7 +1816,7 @@ export function render(given: Snapshot, state: UiState, linearData: LinearData |
     copen,
     ...goalsOut,
     main: `${summaryNotice(snap.summaryFailure)}<div class="tree">${treeLabel(ui)}${tree || '<div class="empty">No agents running</div>'}<button class="newcoord" data-new-coordinator>${ICON.plus}New coordinator</button></div>`,
-    attention: upNext(asking, all, snap.coordinators, ui, snap.bots ?? [], failedAutomations(snap)),
+    attention: upNext(asking, all, snap.coordinators, ui, snap.bots ?? [], failedAutomations(snap), attachedLookup(snap)),
     bots: botsSection(snap, ui),
     linear: linearSection(snap, ui, linear)
   }

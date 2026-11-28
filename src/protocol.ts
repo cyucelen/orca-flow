@@ -373,7 +373,16 @@ export type AutomationView = {
   failed: boolean
   stale: boolean
   seenAt: number | null
+  /**
+   * The runs of this automation that name their session's pane (`terminalPaneKey`), newest first, with the host's own
+   * pane key (never namespaced). A session on the SAME host with such a pane key is this automation's run, shown once
+   * under it (view.ts attachedRun). Absent or empty: no run is known by its session (legacy runs prove nothing).
+   */
+  panes?: AutomationPane[]
 }
+
+/** A run of an automation that named its session: the host's pane key, its number and status. */
+export type AutomationPane = { runNumber: number | null; status: string; paneKey: string }
 
 /**
  * Where one pane's skill reload stands: waiting (its next turn has not come), reading (it got the

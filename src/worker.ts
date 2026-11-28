@@ -22,7 +22,7 @@ import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
 import { associateSession, chooseSession, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
-import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, finishedAgents, freeLooks, localRows, NO_RESUME_ID, showable, type ChatTarget } from './view.ts'
+import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, finishedAgents, freeLooks, localRows, NO_RESUME_ID, runSession, showable, type ChatTarget } from './view.ts'
 import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, HostView, LinearData, Priority, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
 import { claimsAsk, leadAgent, nextTarget } from './rank.ts'
 import { createWriter } from './writer.ts'
@@ -2018,6 +2018,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!view) return { opened: false, reason: 'That automation is not listed any more.' }
     const last = view.runs[0]
     if (!last) return { opened: false, reason: `${view.name} has not run yet.` }
+    // This Mac's run session, when it is still listed: open the session itself (its tab), not just the workspace.
+    const session = runSession(latest ?? { rows: [] }, view)
+    if (session) return openChat(session)
     const path = last.workspaceId?.includes('::') ? last.workspaceId.slice(last.workspaceId.indexOf('::') + 2) : null
     if (!path) return { opened: false, reason: 'Orca did not say where its last run ran.' }
     const listed: ListedWorkspace[] = (await orca.host.call('workspace.list').catch(() => null))?.workspaces ?? []

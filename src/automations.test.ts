@@ -94,7 +94,7 @@ test('this Mac reuses the bots read\'s fresh automations list instead of reading
   p.tick()
   await p.idle()
   assert.ok(!f.calls.some((a) => a[0] === 'automations' && a[1] === 'list'), 'the list came from the bots read')
-  assert.ok(f.calls.some((a) => a[0] === 'automations' && a[1] === 'runs' && a.includes('20')), 'its runs are read (--limit 20)')
+  assert.ok(f.calls.some((a) => a[0] === 'automations' && a[1] === 'runs' && a.includes('60')), 'its runs are read (--limit 60: pane keys of run sessions)')
   assert.equal(p.view(COORDS).length, 3)
 })
 
