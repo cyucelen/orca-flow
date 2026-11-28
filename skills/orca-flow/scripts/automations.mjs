@@ -134,9 +134,41 @@ export function lastRunOf(runs, automationId) {
   return { status: typeof r.status === 'string' ? r.status : 'unknown', trigger: triggerOf(r), at: timeOf(r) || null, runNumber: typeof r.runNumber === 'number' ? r.runNumber : null, error: r.error ? safeReason(r.error?.message ?? r.error) : null }
 }
 
-const FAILED = ['failed', 'error', 'errored', 'timed_out', 'cancelled']
-/** Pure: a last run that did not end well (a run in flight or skipped is not a failure). */
-export const failedRun = (lastRun) => !!lastRun && FAILED.includes(lastRun.status)
+/** Statuses of a run that went well or is still going: every other status, or an error, is a failure. */
+const FINE = ['completed', 'dispatched', 'running', 'queued', 'pending', 'starting']
+/**
+ * Pure: a last run that did not end well: a status other than completed, dispatched or running (or one still
+ * queued), or an error. `skipped_precheck` is not a failure, error or not: a precheck that found nothing to do
+ * is normal ("Precheck exited with code 1.").
+ */
+export const failedRun = (lastRun) => !!lastRun && lastRun.status !== 'skipped_precheck' && lastRun.status !== 'unknown' && lastRun.status !== 'unavailable' && (!FINE.includes(lastRun.status) || !!lastRun.error)
+
+/** Pure: the newest `n` runs of an automation, newest first, each { runNumber, status, trigger, at, error, workspaceId }. */
+export function recentRuns(runs, automationId, n = 3) {
+  return (Array.isArray(runs) ? runs : [])
+    .filter((r) => r?.automationId === automationId)
+    .sort((a, b) => timeOf(b) - timeOf(a))
+    .slice(0, n)
+    .map((r) => ({ runNumber: typeof r.runNumber === 'number' ? r.runNumber : null, status: typeof r.status === 'string' ? r.status : 'unknown', trigger: triggerOf(r), at: timeOf(r) || null, error: r.error ? safeReason(r.error?.message ?? r.error) : null, workspaceId: typeof r.workspaceId === 'string' ? r.workspaceId : null }))
+}
+
+/** Pure: what happens to a missed run, in a few words ("a missed run catches up once within 12 h"). */
+export function missedRunInWords(policy, graceMinutes) {
+  const grace = typeof graceMinutes === 'number' && graceMinutes > 0 ? (graceMinutes % 60 === 0 ? `${graceMinutes / 60} h` : `${graceMinutes} min`) : null
+  if (policy === 'run_once_within_grace') return grace ? `a missed run catches up once within ${grace}` : 'a missed run catches up once'
+  if (policy === 'run_once') return 'a missed run catches up once'
+  if (policy === 'skip' || policy === 'skip_missed') return 'a missed run is skipped'
+  if (policy === 'run_all') return 'missed runs all catch up'
+  return typeof policy === 'string' && policy ? `missed runs: ${policy.replace(/_/g, ' ')}` : ''
+}
+
+/** Pure: an automation's name without a leading "<project>: " that names its owner's project (one of its repos, or its name). */
+export function displayName(name, owner) {
+  const m = /^([^:]+):\s+(.+)$/.exec(String(name ?? ''))
+  if (!m || !owner) return String(name ?? '')
+  const prefix = m[1].trim().toLowerCase()
+  return [...(owner.repos ?? []), owner.name].some((r) => String(r).toLowerCase() === prefix) ? m[2] : String(name)
+}
 
 // ---------- reading ----------
 
@@ -162,7 +194,7 @@ export function withTimeout(run, ms = PROBE_TIMEOUT_MS) {
     })
 }
 
-const envArgs = (host) => (host.id === LOCAL_HOST ? [] : ['--environment', host.environmentId])
+export const envArgs = (host) => (host.id === LOCAL_HOST ? [] : ['--environment', host.environmentId])
 
 async function readHost(host, run) {
   const env = envArgs(host)
@@ -190,6 +222,9 @@ async function readHost(host, run) {
       lastRunAt: typeof a.lastRunAt === 'number' ? a.lastRunAt : null,
       lastRun: runs ? lastRunOf(runs, a.id) : null,
       lastRunKnown: runs !== null,
+      runs: runs ? recentRuns(runs, a.id, 3) : [],
+      missedRunPolicy: typeof a.missedRunPolicy === 'string' ? a.missedRunPolicy : null,
+      missedRunGraceMinutes: typeof a.missedRunGraceMinutes === 'number' ? a.missedRunGraceMinutes : null,
       projectId: projectIdsOf(a)[0] ?? null,
       path: a.runContext?.path ?? null,
       runContext: { projectId: a.runContext?.projectId, path: a.runContext?.path },
@@ -206,12 +241,12 @@ async function readHost(host, run) {
  * Reads the automations of this Mac and of each paired host in `hosts` (pairedHosts() rows), read-only:
  * per host the list plus its last 20 runs and its projects, each call bounded by PROBE_TIMEOUT_MS, at most 2
  * hosts at once. A failing host is an entry with `ok: false` and a `error` line, never a throw. Pass
- * `hosts: []` for this Mac only. Returns { hosts: [{host, ok, error?, items, projects}], items } where each
+ * `hosts: []` for this Mac only, and `local: false` to leave this Mac out (one paired host at once). Returns { hosts: [{host, ok, error?, items, projects}], items } where each
  * item is keyed `hostKey(hostId, id)` and carries `host` {id, name}.
  */
-export async function readAutomations({ run, hosts = [], timeoutMs = PROBE_TIMEOUT_MS }) {
+export async function readAutomations({ run, hosts = [], timeoutMs = PROBE_TIMEOUT_MS, local = true }) {
   const bounded = withTimeout(run, timeoutMs)
-  const perHost = await inPool([{ id: LOCAL_HOST, name: LOCAL.name }, ...hosts], 2, (h) => readHost(h, bounded))
+  const perHost = await inPool([...(local ? [{ id: LOCAL_HOST, name: LOCAL.name }] : []), ...hosts], 2, (h) => readHost(h, bounded))
   return { hosts: perHost, items: perHost.flatMap((h) => h.items) }
 }
 

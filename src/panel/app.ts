@@ -297,9 +297,18 @@ document.addEventListener('click', (event) => {
     void orca.shell?.openExternal(url)
     return
   }
-  const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit]')
+  const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
   if (!el) return
   const d = el.dataset
+  // Automations: a row opens its card, the fold lines open and close, the card's buttons act, Open (last) run opens its workspace.
+  if (d.auto) { ui.automationOpen = ui.automationOpen === d.auto ? null : d.auto; draw(); return }
+  if (d.autoFold) { toggle(ui.unfolded, d.autoFold); draw(); return }
+  if (d.autoAct && d.key) { void automationAction(d.key, d.autoAct as 'run' | 'on' | 'off'); return }
+  if (d.autoLast) {
+    if (el.getAttribute('aria-disabled') === 'true') { goalToast('Orca did not say where its last run ran.'); return }
+    void orca.plugin.request('sidebar.openAutomationRun', { key: d.autoLast }).then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => {})
+    return
+  }
   // The host chip (inside the top bar) opens the Hosts card, not the cockpit.
   if ('hosts' in d) { ui.hostsOpen = !ui.hostsOpen; draw(); return }
   if (d.handover) {
@@ -351,6 +360,23 @@ document.addEventListener('click', (event) => {
   }
   draw()
 })
+
+/** Run now, Turn on or Turn off: the card shows the worker's line, or why it was refused, in place. */
+async function automationAction(key: string, action: 'run' | 'on' | 'off'): Promise<void> {
+  const target = `automation:${key}`
+  if (ui.status.get(target)?.tone === 'pending') return
+  ui.status.set(target, { text: action === 'run' ? 'Starting a run…' : action === 'on' ? 'Turning on…' : 'Turning off…', tone: 'pending' })
+  draw()
+  try {
+    const r = await orca.plugin.request('sidebar.automationAction', { key, action })
+    ui.status.set(target, r.ok ? { text: r.line ?? 'Done', tone: 'ok' } : { text: r.reason ?? 'Refused', tone: 'bad' })
+  } catch (e) {
+    ui.status.set(target, { text: (e as Error).message, tone: 'bad' })
+  }
+  draw()
+  // A success fades; a refusal stays until the next click.
+  if (ui.status.get(target)?.tone === 'ok') setTimeout(() => { if (ui.status.get(target)?.tone === 'ok') { ui.status.delete(target); draw() } }, 4000)
+}
 
 function loadStats(): void {
   ui.statsLoading = true

@@ -56,6 +56,7 @@ import { ensureGoalsStub, ensureUsageStub, GOALS_PATH, USAGE_PATH } from './usag
 import { parseTaskTitles, readTitles, runsMissingTitles, writeTitles, type Titles } from './usage-titles.ts'
 import { analyticsView, analyticsWindow, buildModel, SUMMARY_DAYS, usageSummary, workstreamView, type AnalyticsModel } from './analytics.ts'
 import { createHostPoller, turnTracker, type HostPoller, type HostRun, type RemoteHosts, type RemoteTurn } from './hosts.ts'
+import { actionLine, automationArgv, createAutomationsPoller, unavailableLine, type AutomationsPoller } from './automations.ts'
 import { LOCAL_HOST, safeReason } from '../skills/orca-flow/scripts/hosts.mjs'
 
 const background = backgroundReader()
@@ -401,8 +402,8 @@ export const remoteOpenTarget = (rows: WorkspaceRow[], workspaceId: string): str
   (workspaceId.startsWith('remote:') && rows.find((r) => r.host && r.id === workspaceId)?.openId) || null
 
 /** Why a paired host's listed workspace did not open here, and where it opens instead (safe to show). */
-export function remoteOpenFailed(rows: WorkspaceRow[], workspaceId: string, e: unknown): string {
-  const name = rows.find((r) => r.id === workspaceId)?.host?.name ?? 'That host'
+export function remoteOpenFailed(rows: WorkspaceRow[], workspaceId: string, e: unknown, hostName?: string): string {
+  const name = hostName ?? rows.find((r) => r.id === workspaceId)?.host?.name ?? 'That host'
   const code = (e as { code?: unknown } | null)?.code
   return `Orca could not open it here (${typeof code === 'string' && code ? code : safeReason(e)}). Open it in Orca's sidebar, under ${name}.`
 }
@@ -856,6 +857,12 @@ let hostPoller: HostPoller | null = null
  */
 export const hostPolling: { startAfterMs: number; run: HostRun | null; /** Tests: stands in for Settings → Features → Paired hosts. */ on: (() => boolean) | null } = { startAfterMs: 10_000, run: null, on: null }
 
+/**
+ * The automations poller's seam, like hostPolling: when its first read runs, what runs its commands (reads, and the
+ * pane's Run now / Turn on / Turn off), and (tests) what stands in for Settings → Features → Automations.
+ */
+export const automationPolling: { startAfterMs: number; run: HostRun | null; on: (() => boolean) | null; /** Tests: where the last-known data goes instead of ~/.orca-flow/automations.json. */ file: string | null; /** Tests: false reads this Mac's list itself instead of reusing the bots read's. */ reuseBotsList: boolean } = { startAfterMs: 12_000, run: null, on: null, file: null, reuseBotsList: true }
+
 function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string[], roots: ReturnType<typeof splitRoots>, includeRemote = false): void {
   const unseen = panes.some((p) => !lineagePanes.has(p))
   if (lineageLoading || Date.now() - lineageAt < (unseen ? 10_000 : 60_000)) return
@@ -884,6 +891,8 @@ function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string
  */
 let botData: { listed: ListedBot[] | null; automations: BotAutomation[] } = { listed: null, automations: [] }
 let botDataAt = 0
+/** When the bots read's `automations list` last answered: the automations poller reuses that list while it is fresh. */
+let botAutomationsAt = 0
 let botDataLoading = false
 let botsWereOn = true
 /** The last duplicate adoptions logged, so each is logged once, not at every snapshot. */
@@ -899,6 +908,7 @@ function refreshBotData(orca: OrcaWorkerApi, onLoaded: () => void): void {
   ])
     .then(([listed, automations]) => {
       const next = { listed: listed === undefined ? botData.listed : listed, automations: automations ?? botData.automations }
+      if (automations !== undefined) botAutomationsAt = Date.now()
       const changed = JSON.stringify(next) !== JSON.stringify(botData)
       botData = next
       botDataAt = Date.now()
@@ -1271,15 +1281,45 @@ export default function activate(orca: OrcaWorkerApi): void {
   disposers.push(() => { hostsDisposed = true; stopHosts() }) // a refresh still in flight must not start polling again
   const hostsOn = (features: { hosts: boolean }) => hostPolling.on ? hostPolling.on() : features.hosts
   syncHosts(hostsOn(readSettings(DATA_DIR).settings.features))
+  // Settings → Features → Automations (off by default). Off: no poller exists, so nothing new is read and
+  // automations.json is not read or shown (the bots read's own `automations list` is not part of this). On: this
+  // Mac's automations, and with Paired hosts on also the reachable paired hosts' (the host poller's targets).
+  let automationsStart: ReturnType<typeof setTimeout> | undefined
+  let automationsFirst = true
+  let automations: AutomationsPoller | null = null
+  let automationsDisposed = false
+  let pairedOn = false
+  const stopAutomations = () => { clearTimeout(automationsStart); automations?.stop(); automations = null }
+  const syncAutomations = (on: boolean) => {
+    if (automationsDisposed || on === !!automations) return
+    if (!on) return stopAutomations()
+    const poller = automations = createAutomationsPoller({
+      run: automationPolling.run ?? run, file: automationPolling.file ?? join(DATA_DIR, 'automations.json'), onChange: () => refreshSoon(), log: (line) => orca.log(line),
+      targets: () => (pairedOn ? hostPoller?.targets() ?? [] : null),
+      localList: () => (automationPolling.reuseBotsList && botAutomationsAt ? { automations: botData.automations, at: botAutomationsAt } : null)
+    })
+    automationsStart = setTimeout(() => poller.start(), automationsFirst ? automationPolling.startAfterMs : 0)
+    automationsFirst = false
+    ;(automationsStart as unknown as { unref?: () => void }).unref?.()
+  }
+  disposers.push(() => { automationsDisposed = true; stopAutomations() })
+  const automationsOn = (features: { automations: boolean }) => automationPolling.on ? automationPolling.on() : features.automations
+  pairedOn = hostsOn(readSettings(DATA_DIR).settings.features)
+  syncAutomations(automationsOn(readSettings(DATA_DIR).settings.features))
   let localVersion: string | null | undefined
   // Full snapshots also catch missing/stale summaries, with bounded retries below.
   const refresh = async (): Promise<Snapshot> => {
     // When the coordinator lineage finishes loading, draw again with it.
     const features = readSettings(DATA_DIR).settings.features
     features.hosts = hostsOn(features)
+    features.automations = automationsOn(features)
+    pairedOn = features.hosts
     const [snap, front, installed] = await Promise.all([snapshot(orca, runPs, () => void refresh(), features.bots, () => (features.hosts ? hostPoller?.view() ?? null : null)), readFocus(run), readInstalledProviders(run)])
     syncHosts(features.hosts)
-    snap.features = { goals: features.goals, linear: features.linear, tokenSpeed: features.tokenSpeed, hosts: features.hosts }
+    syncAutomations(features.automations)
+    snap.features = { goals: features.goals, linear: features.linear, tokenSpeed: features.tokenSpeed, hosts: features.hosts, automations: features.automations }
+    // The automations as last read (never read here); owners from the coordinators' repos and folders.
+    if (features.automations && automations) snap.automations = automations.view(readCoordinators().map(({ key, name, repos, dir }) => ({ key, name, repos, dir })))
     snap.skillReload = readSkillReload()
     snap.codexReload = codexReady()
     snap.antigravityReload = antigravityReady()
@@ -1955,6 +1995,43 @@ export default function activate(orca: OrcaWorkerApi): void {
     return opened
   }
   orca.panels.handle('sidebar.open', (input) => openChat(input))
+
+  // An automation's Run now, Turn on or Turn off: Orca's own command, `--environment` on a paired host; then that
+  // host is read again at once so the row shows the change. A host that is not answering is refused before anything runs.
+  orca.panels.handle('sidebar.automationAction', async ({ key, action }) => {
+    if (!automations) return { ok: false, reason: 'Automations is off (Orca Flow Settings → Features).' }
+    if (action !== 'run' && action !== 'on' && action !== 'off') return { ok: false, reason: `Unknown action ${String(action)}` }
+    const it = automations.find(String(key))
+    if (!it) return { ok: false, reason: 'That automation is not listed any more.' }
+    if (it.stale) return { ok: false, reason: unavailableLine(it.host.name) }
+    try { await (automationPolling.run ?? run)(automationArgv(it, action), { timeoutMs: 30_000 }) }
+    catch (e) { return { ok: false, reason: safeReason(e) } }
+    const poller = automations
+    void poller.reread(it.host.id).then(() => refreshSoon()).catch((e: Error) => orca.log(`reading automations failed: ${safeReason(e)}`))
+    return { ok: true, line: actionLine(it.name, it.host.name, action) }
+  })
+
+  // Open last run: the workspace its newest run ran in (`<repo>::<path>`). This Mac's opens like a local row; a paired
+  // host's only when Orca lists that host's workspace with that exact path here (remoteOpenId, as remote rows open).
+  orca.panels.handle('sidebar.openAutomationRun', async ({ key }) => {
+    const view = latest?.automations?.find((a) => a.key === key)
+    if (!view) return { opened: false, reason: 'That automation is not listed any more.' }
+    const last = view.runs[0]
+    if (!last) return { opened: false, reason: `${view.name} has not run yet.` }
+    const path = last.workspaceId?.includes('::') ? last.workspaceId.slice(last.workspaceId.indexOf('::') + 2) : null
+    if (!path) return { opened: false, reason: 'Orca did not say where its last run ran.' }
+    const listed: ListedWorkspace[] = (await orca.host.call('workspace.list').catch(() => null))?.workspaces ?? []
+    if (view.host.id !== LOCAL_HOST) {
+      const openId = remoteOpenId(listed, view.host.id, path)
+      if (!openId) return { opened: false, reason: `Open it in Orca's sidebar, under ${view.host.name}.` }
+      try { await orca.host.call('workspace.open', { workspaceId: openId }); return { opened: true } }
+      catch (e) { return { opened: false, reason: remoteOpenFailed([], '', e, view.host.name) } }
+    }
+    const local = localRows(latest?.rows ?? []).find((r) => r.path === path)?.id
+      ?? listed.find((w) => isLocalWorkspace(w) && w.path === path)?.id
+    if (!local) return { opened: false, reason: 'Orca does not list the workspace its last run ran in any more.' }
+    return openChat({ workspaceId: local })
+  })
 
   // An Asleep row of a coordinator's folder: one resume at a time per conversation, adopted, never repeated.
   const folderResumes = new Map<string, Launch>()

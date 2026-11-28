@@ -1,10 +1,12 @@
 // Types for automations.mjs.
 import type { OrcaRun, PairedHost } from './hosts.mjs'
 export type AutomationRun = { status: string; trigger: string | null; at: number | null; runNumber: number | null; error: string | null }
+export type RecentRun = { runNumber: number | null; status: string; trigger: string | null; at: number | null; error: string | null; workspaceId: string | null }
 export type AutomationItem = {
   key: string; id: string; host: { id: string; name: string }; environmentId: string | null; name: string; enabled: boolean
   rrule: string | null; timezone: string | null; agentId: string | null; model: string | null; promptStart: string
   nextRunAt: number | null; lastRunAt: number | null; lastRun: AutomationRun | null; lastRunKnown: boolean
+  runs: RecentRun[]; missedRunPolicy: string | null; missedRunGraceMinutes: number | null
   projectId: string | null; path: string | null; runContext: { projectId?: string; path?: string }; sourceContext: { projectId: string } | null; owner: string | null
 }
 export type AutomationHost = { host: { id: string; name: string }; ok: boolean; error?: string; items: AutomationItem[]; projects: { id: string; displayName: string }[] }
@@ -18,9 +20,13 @@ export const HOSTS_OFF_NOTE: string
 export function ownerOf(automation: unknown, coordinators: OwnerCoordinator[], projects: { id: string; displayName: string }[]): string | null
 export function scheduleInWords(rrule: unknown, timezone?: string | null, localTz?: string): string
 export function lastRunOf(runs: unknown, automationId: string): AutomationRun | null
-export function failedRun(lastRun: AutomationRun | null): boolean
+export function failedRun(lastRun: Pick<AutomationRun, 'status' | 'error'> | null): boolean
+export function recentRuns(runs: unknown, automationId: string, n?: number): RecentRun[]
+export function missedRunInWords(policy: string | null | undefined, graceMinutes: number | null | undefined): string
+export function displayName(name: string, owner: OwnerCoordinator | null | undefined): string
+export function envArgs(host: { id: string; environmentId?: string | null }): string[]
 export function withTimeout(run: OrcaRun, ms?: number): OrcaRun
-export function readAutomations(opts: { run: OrcaRun; hosts?: PairedHost[]; timeoutMs?: number }): Promise<AutomationsRead>
+export function readAutomations(opts: { run: OrcaRun; hosts?: PairedHost[]; timeoutMs?: number; local?: boolean }): Promise<AutomationsRead>
 export function withOwners(read: AutomationsRead, coordinators: OwnerCoordinator[]): AutomationItem[]
 export function matchAutomations(items: AutomationItem[], query: string): AutomationItem[]
 export function ago(t: number | null, now: number): string

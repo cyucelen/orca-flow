@@ -40,6 +40,9 @@ export type HostRun = (args: string[], options?: { timeoutMs?: number }) => Prom
 /** What a snapshot takes from the poller: the paired hosts, and each one's last rows (re-keyed to it). */
 export type RemoteHosts = { hosts: HostView[]; worktrees: { host: { id: string; name: string; stale: boolean; seenAt: number | null }; worktrees: PsWorktree[] }[] }
 
+/** A paired host as the automations poller sees it: its identity, and whether it answers now. */
+export type HostTarget = { host: PairedHost; reachable: boolean | null; stale: boolean; seenAt: number | null }
+
 /** Capabilities newer Orca lists for supervised workers, as the Hosts card names their absence on an older host. */
 export const HOST_LIMITS: [capability: string, word: string][] = [
   ['orchestration.worker-keep-open.v1', 'keep-open'],
@@ -261,6 +264,11 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
       while (envLoading || inFlight.size) await Promise.all([envLoading, ...inFlight.values()])
     },
     inFlight: () => [...inFlight.keys()],
+    /** The paired hosts with how they stand (src/automations.ts reads the reachable ones); [] while none is paired. Never probes. */
+    targets(): HostTarget[] {
+      const t = now()
+      return visible().map((e) => { const v = viewOf(e, t); return { host: e.host, reachable: e.reachable, stale: v.stale, seenAt: e.seenAt } })
+    },
     /** The paired hosts and their last rows; null while no host is paired. Never starts a probe. */
     view(): RemoteHosts | null {
       const list = visible()

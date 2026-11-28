@@ -329,7 +329,7 @@ export type Snapshot = {
   /** The user's Orca bots; absent or null until `orca bot list` (or a bot workspace) has told. */
   bots?: Bot[] | null
   /** Settings → Features: Goals (off by default), Linear and Analytics (stored as `tokenSpeed`). Linear and Analytics default to on; false hides the section and its entry points. */
-  features?: { goals?: boolean; linear: boolean; tokenSpeed: boolean; hosts?: boolean }
+  features?: { goals?: boolean; linear: boolean; tokenSpeed: boolean; hosts?: boolean; automations?: boolean }
   /** "Reload skills" requests that have not expired, one per pane (skills/orca-flow/scripts/skill-reload.mjs). */
   skillReload?: SkillReloadEntry[]
   /**
@@ -342,6 +342,37 @@ export type Snapshot = {
   antigravityReload?: { ready: boolean; reason: string; approval?: boolean }
   /** This machine first, then each paired host (src/hosts.ts); absent while no host is paired. */
   hosts?: HostView[]
+  /** Settings → Features → Automations: the Orca automations of this Mac (and paired hosts, with Paired hosts on), as src/automations.ts last read them; absent while off. */
+  automations?: AutomationView[]
+}
+
+/** One run of an automation, as the pane shows it (newest first in AutomationView.runs). */
+export type AutomationRunView = { runNumber: number | null; status: string; trigger: string | null; at: number | null; error: string | null; workspaceId: string | null }
+
+/**
+ * One Orca automation on this Mac or a paired host (src/automations.ts), keyed `hostKey(host.id, id)`.
+ * `owner`/`ownerKey`: the coordinator that owns it (withOwners), null for You. `name` is the display
+ * name (a leading "<project>: " naming the owner's project dropped). `failed`: its newest run did not
+ * end well (failedRun; skipped_precheck is not a failure). `stale`: its host did not answer the last
+ * read, or is unavailable: the data is the last known (`seenAt`), never shown as off because of it.
+ */
+export type AutomationView = {
+  key: string
+  id: string
+  owner: string | null
+  ownerKey: string | null
+  host: { id: string; name: string }
+  name: string
+  agent: string | null
+  enabled: boolean
+  schedule: string
+  nextRunAt: number | null
+  path: string | null
+  missedRun: string
+  runs: AutomationRunView[]
+  failed: boolean
+  stale: boolean
+  seenAt: number | null
 }
 
 /**
@@ -717,6 +748,10 @@ declare module 'orca' {
     'sidebar.update': { output: { started: boolean; message: string } }
     /** Shows a workspace in Orca and, given an agent's terminal, that agent's tab in it. */
     'sidebar.open': { input: { workspaceId: string; terminal?: string }; output: { opened: boolean; reason?: string } }
+    /** An automation's Run now, Turn on or Turn off (Settings → Features → Automations); `line` or `reason` is shown in its card. */
+    'sidebar.automationAction': { input: { key: string; action: 'run' | 'on' | 'off' }; output: { ok: boolean; line?: string; reason?: string } }
+    /** Opens the workspace an automation's newest run ran in (this Mac's, or a paired host's that Orca lists here). */
+    'sidebar.openAutomationRun': { input: { key: string }; output: { opened: boolean; reason?: string } }
     /**
      * Re-reads which tab is in front in the focused workspace (no Orca event reports a tab switch);
      * the panel asks every few seconds while it is visible. A change is posted as sidebar.changed.
