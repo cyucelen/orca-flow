@@ -4,7 +4,7 @@ import * as main from './worker.ts'
 import type { ModelChoice } from './routing.ts'
 import { canRemove, monitoring, nextTarget, waitingQueue } from './rank.ts'
 import { assignCoordinators, COORDINATOR_FILE, deleteFolder, isCoordinatorHome, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, writeLinearMemory, writeLook, writeOwners } from './coordinators.ts'
-import { buildCockpit, removeWorktree } from './cockpit.ts'
+import { buildCockpit, removeWorktree, sleepRemote } from './cockpit.ts'
 import { emptyUi, render } from './view.ts'
 import { createHostPoller, type RemoteHosts } from './hosts.ts'
 import { relabelWorktrees } from '../skills/orca-flow/scripts/hosts.mjs'
@@ -2285,4 +2285,93 @@ test('Automations on a paired host that is not answering: its saved rows show st
     Object.assign(main.automationPolling, saved); Object.assign(main.hostPolling, savedHosts)
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// ---------- Sleep on a paired host's agent ----------
+
+const OTHER = { id: 'runtime:env-other', name: 'caca' } // the same display name as CACA: only the id tells them apart
+const sleepRows = (...extra: main.PsWorktree[]) => main.remoteRowsOf(remoteOf([{ ...twin(), path: '/home/c/rep' }, ...extra]), [], [], noLineage)
+const term = (handle: string, tabId: string, leafId: string) => ({ handle, tabId, leafId, worktreePath: '/home/c/rep' })
+/** A run that answers `terminal list` per environment and records every command. */
+const sleepRun = (lists: Record<string, any>, fail: { list?: boolean; close?: boolean; receipt?: any } = {}) => {
+  const calls: string[][] = []
+  const run = async (args: string[]) => {
+    calls.push(args)
+    if (args[1] === 'list') { if (fail.list) throw new Error('list boom'); return lists[args[args.indexOf('--environment') + 1]] ?? { terminals: [] } }
+    if (fail.close) throw new Error('close boom')
+    return fail.receipt ?? { handle: args[args.length - 1], closed: true }
+  }
+  return { run, calls, closes: () => calls.filter((c) => c[1] === 'close') }
+}
+const pane1 = 'runtime:env-caca|tab1:leaf1'
+
+test('Sleep on a paired host: closes exactly the one terminal, by environment id and handle', async () => {
+  const r = sleepRun({ 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1'), term('h2', 'tab1', 'leaf2')] } })
+  assert.deepEqual(await sleepRemote(r.run, sleepRows(), remoteOf([]).hosts, [pane1]), { closed: 1 })
+  assert.deepEqual(r.calls[0], ['terminal', 'list', '--environment', 'env-caca', '--worktree', 'path:/home/c/rep'])
+  assert.deepEqual(r.closes(), [['terminal', 'close', '--environment', 'env-caca', '--terminal', 'h1']])
+  assert.ok(r.calls.every((c) => c.includes('--environment')))
+  // The other pane of the same worktree: only that one.
+  const r2 = sleepRun({ 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1'), term('h2', 'tab1', 'leaf2')] } })
+  await sleepRemote(r2.run, sleepRows(), remoteOf([]).hosts, ['runtime:env-caca|tab1:leaf2'])
+  assert.deepEqual(r2.closes().map((c) => c[c.length - 1]), ['h2'])
+})
+
+test('Sleep on a paired host: the same tab:leaf on two hosts closes only the selected host\'s terminal', async () => {
+  const hosts = [...remoteOf([]).hosts, { ...remoteOf([]).hosts[0], id: OTHER.id, name: OTHER.name }]
+  const rows = main.remoteRowsOf({ hosts, worktrees: [
+    { host: { ...CACA, stale: false, seenAt: 1 }, worktrees: relabelWorktrees([{ ...twin(), path: '/home/c/rep' }], CACA) },
+    { host: { ...OTHER, stale: false, seenAt: 1 }, worktrees: relabelWorktrees([{ ...twin(), path: '/home/c/rep' }], OTHER) }
+  ] }, [], [], noLineage)
+  const r = sleepRun({ 'env-other': { terminals: [term('other-h1', 'tab1', 'leaf1')] }, 'env-caca': { terminals: [term('caca-h1', 'tab1', 'leaf1')] } })
+  assert.deepEqual(await sleepRemote(r.run, rows, hosts, ['runtime:env-other|tab1:leaf1']), { closed: 1 })
+  assert.deepEqual(r.calls.map((c) => c[c.indexOf('--environment') + 1]), ['env-other', 'env-other'])
+  assert.deepEqual(r.closes(), [['terminal', 'close', '--environment', 'env-other', '--terminal', 'other-h1']])
+})
+
+test('Sleep on a paired host: refused with no close when the agent, host or terminal list does not fit', async () => {
+  const one = { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1')] } }
+  const refused = async (rows: any, hosts: any, lists: any, pane = pane1) => { const r = sleepRun(lists); const out = await sleepRemote(r.run, rows, hosts, [pane]); assert.equal(out.closed, 0); assert.ok(out.reason); assert.deepEqual(r.closes(), []); return { out, r } }
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, one, 'runtime:env-caca|tab9:leaf9')).out.reason!, /gone/)
+  assert.match((await refused(sleepRows(), [], one)).out.reason!, /not listed/)
+  assert.match((await refused(sleepRows(), remoteOf([], true).hosts, one)).out.reason!, /not answering/)
+  assert.match((await refused(sleepRows(), [{ ...remoteOf([]).hosts[0], id: 'runtime:other' }], one)).out.reason!, /not listed/)
+  const asleepRows = main.remoteRowsOf(remoteOf([{ ...twin(), path: '/home/c/rep', liveTerminalCount: 0 }]), [], [], noLineage)
+  const a = await refused(asleepRows, remoteOf([]).hosts, one)
+  assert.match(a.out.reason!, /Already asleep/); assert.deepEqual(a.r.calls, [])
+  const noPath = sleepRows().map((r) => ({ ...r, path: null }))
+  assert.match((await refused(noPath, remoteOf([]).hosts, one)).out.reason!, /where that worktree/)
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, { 'env-caca': { terminals: [term('h2', 'tab1', 'leaf2')] } })).out.reason!, /Already asleep/)
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1'), term('h1b', 'tab1', 'leaf1')] } })).out.reason!, /one terminal/)
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1')], truncated: true } })).out.reason!, /one terminal/)
+})
+
+test('Sleep on a paired host: a failing list, close or refused receipt is { closed: 0, reason }', async () => {
+  const hosts = remoteOf([]).hosts
+  const lists = { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1')] } }
+  const l = sleepRun(lists, { list: true }); const a = await sleepRemote(l.run, sleepRows(), hosts, [pane1])
+  assert.equal(a.closed, 0); assert.match(a.reason!, /list boom/); assert.deepEqual(l.closes(), [])
+  const c = sleepRun(lists, { close: true }); const b = await sleepRemote(c.run, sleepRows(), hosts, [pane1])
+  assert.equal(b.closed, 0); assert.match(b.reason!, /close boom/); assert.equal(c.closes().length, 1)
+  const u = sleepRun(lists, { receipt: { closed: false } }); assert.equal((await sleepRemote(u.run, sleepRows(), hosts, [pane1])).closed, 0)
+})
+
+test('Sleep on a paired host: a local pane, a row id, several panes or junk is refused before any command', async () => {
+  const hosts = remoteOf([]).hosts
+  for (const panes of [['tab1:leaf1'], ['remote:runtime:env-caca|repo1::/x'], [pane1, 'runtime:env-caca|tab1:leaf2'], [], 'x', null, [42], ['runtime:env-caca|tab1'], ['runtime:|tab1:leaf1']]) {
+    const r = sleepRun({})
+    const out = await sleepRemote(r.run, sleepRows(), hosts, panes)
+    assert.equal(out.closed, 0, JSON.stringify(panes)); assert.deepEqual(r.calls, [])
+  }
+})
+
+test('sidebar.sleepRemote on the worker refuses a pane it cannot find; closeSessions, setPriority and removeWorktree still refuse remote ids', async () => {
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [], truncated: false } } }) })
+  try {
+    const out = await worker.request('sidebar.sleepRemote', { pane: pane1 }) as { closed: number; reason?: string }
+    assert.equal(out.closed, 0); assert.ok(out.reason)
+    assert.equal(((await worker.request('sidebar.sleepRemote', { pane: 'tab1:leaf1' })) as { closed: number }).closed, 0)
+    const closed = await worker.request('sidebar.closeSessions', { panes: [pane1] }) as { closed: number; reason?: string }
+    assert.equal(closed.closed, 0); assert.match(closed.reason ?? '', /worktrees open from Orca's own sidebar/)
+  } finally { await worker.deactivate() }
 })

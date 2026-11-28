@@ -729,6 +729,7 @@ declare module 'orca' {
     'sidebar.cockpit': { output: CockpitStats }
     /** Ends agent sessions by pane; the worker looks up their terminals at that moment. Transcripts stay resumable. */
     /** `reason`: why nothing was closed (`closed` 0), shown in place of a success. */
+    'sidebar.sleepRemote': { input: { pane: string }; output: { closed: number; reason?: string } }
     'sidebar.closeSessions': { input: { panes: string[] }; output: { closed: number; reason?: string } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean } }

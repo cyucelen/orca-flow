@@ -288,6 +288,9 @@ export const remoteTip = (row: Pick<WorkspaceRow, 'host'>) => `${row.host?.name 
  * still shows, a click resumes it by its exact provider id (`resumeId`), and nothing offers to put
  * it to sleep.
  */
+/** A paired host's agent can be put to sleep from here: its worktree has a live terminal (the worker re-checks everything). */
+export const remoteSleepable = (row: WorkspaceRow): boolean => Boolean(row.host) && row.liveTerminals > 0
+
 export const asleep = (row: WorkspaceRow): boolean => Boolean(row.folderOf) && !row.historical && row.liveTerminals === 0
 
 function coordinatorName(key: string, coordinators: Coordinator[]): string {
