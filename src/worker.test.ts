@@ -12,6 +12,10 @@ import { relabelWorktrees } from '../skills/orca-flow/scripts/hosts.mjs'
 // A mounted worker never reaches the real Orca for a paired host: its poller's commands all fail here.
 main.hostPolling.run = async () => { throw new Error('no Orca in tests') }
 main.hostPolling.on = () => true // the Paired hosts switch; the switch tests below change it
+// Automations stays off in mounted workers unless a test turns it on; its commands never reach Orca either.
+main.automationPolling.run = async () => { throw new Error('no Orca in tests') }
+main.automationPolling.on = () => false
+main.automationPolling.reuseBotsList = false
 
 const ps: main.PsWorktree[] = [
   {
@@ -2189,5 +2193,96 @@ test('Paired hosts switch: off, no probe runs and the snapshot has no hosts or r
   } finally {
     await worker.deactivate()
     main.hostPolling.run = savedRun; main.hostPolling.startAfterMs = savedStart; main.hostPolling.on = savedOn
+  }
+})
+
+test('Automations switch: off, nothing is read and the snapshot has none; on with Paired hosts off, this Mac only (no --environment); Run now and Turn off run Orca\'s command and re-read; a stale host is refused', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'orca-flow-automations-worker-'))
+  const calls: string[][] = []
+  const saved = { ...main.automationPolling }, savedHosts = { ...main.hostPolling }
+  const automations = [{ id: 'a1', name: 'Tidy downloads', prompt: 'p', agentId: 'claude', enabled: true, rrule: '0 9 * * *', nextRunAt: Date.now() + 3_600_000, runContext: { projectId: 'repo:z', path: '/nowhere' } }]
+  main.automationPolling.run = async (args) => {
+    calls.push([...args])
+    if (args[0] === 'automations' && args[1] === 'list') return { automations }
+    if (args[0] === 'automations' && args[1] === 'runs') return { runs: [{ automationId: 'a1', runNumber: 3, status: 'completed', trigger: 'scheduled', startedAt: Date.now() - 60_000, workspaceId: 'r::/w/tidy' }] }
+    if (args[0] === 'project' && args[1] === 'list') return { projects: [] }
+    return {}
+  }
+  main.automationPolling.startAfterMs = 0
+  main.automationPolling.file = join(dir, 'automations.json')
+  let on = false
+  main.automationPolling.on = () => on
+  main.hostPolling.on = () => false
+  const host = mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [{ id: 'ws-tidy', kind: 'folder', name: 'tidy', path: '/w/tidy', branch: null, hostId: 'local' }], truncated: false }, 'workspace.open': { opened: true } } })
+  const worker = await mountWorker(main, { host })
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  try {
+    let snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    await wait(100)
+    assert.deepEqual(calls, [], 'off: no automations read')
+    assert.equal('automations' in snap, false)
+    assert.equal(snap.features?.automations, false)
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'a1', action: 'run' }), { ok: false, reason: 'Automations is off (Orca Flow Settings → Features).' })
+    on = true
+    await worker.request('sidebar.list')
+    await wait(150)
+    assert.ok(calls.some((a) => a[0] === 'automations' && a[1] === 'list'), 'on: this Mac is read')
+    assert.ok(calls.every((a) => !(a as string[]).includes('--environment')), 'Paired hosts off: no --environment')
+    snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    assert.equal(snap.features?.automations, true)
+    assert.deepEqual(snap.automations?.map((a) => [a.key, a.host.name, a.owner, a.enabled]), [['a1', 'This Mac', null, true]])
+    calls.length = 0
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'a1', action: 'off' }), { ok: true, line: 'Tidy downloads on This Mac: turned off' })
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'a1', action: 'run' }), { ok: true, line: 'Tidy downloads on This Mac: started a run' })
+    await wait(50)
+    assert.deepEqual(calls.filter((a) => a[1] === 'edit' || a[1] === 'run'), [['automations', 'edit', 'a1', '--disabled'], ['automations', 'run', 'a1']])
+    assert.ok(calls.some((a) => a[1] === 'list'), 'the host is read again at once')
+    // Open last run: this Mac's workspace by the run's path.
+    assert.deepEqual(await worker.request('sidebar.openAutomationRun', { key: 'a1' }), { opened: true })
+    assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-tidy' })
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'nope', action: 'run' }), { ok: false, reason: 'That automation is not listed any more.' })
+  } finally {
+    await worker.deactivate()
+    Object.assign(main.automationPolling, saved); Object.assign(main.hostPolling, savedHosts)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Automations on a paired host that is not answering: its saved rows show stale and an action is refused before anything runs', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'orca-flow-automations-stale-'))
+  const file = join(dir, 'automations.json')
+  const item = { key: 'runtime:env-caca|c1', id: 'c1', host: { id: 'runtime:env-caca', name: 'caca' }, environmentId: 'env-caca', name: 'x batch', enabled: true, rrule: '0 9 * * *', timezone: null, agentId: 'claude', model: null, nextRunAt: null, lastRunAt: null, lastRun: null, lastRunKnown: true, runs: [], missedRunPolicy: null, missedRunGraceMinutes: null, projectId: null, path: '/home/c', runContext: {}, sourceContext: null }
+  writeFileSync(file, JSON.stringify({ version: 1, hosts: [{ id: 'runtime:env-caca', name: 'caca', environmentId: 'env-caca', seenAt: Date.now() - 12 * 60_000, projects: [], items: [item] }] }))
+  const calls: string[][] = []
+  const saved = { ...main.automationPolling }, savedHosts = { ...main.hostPolling }
+  main.automationPolling.run = async (args) => { calls.push([...args]); if (args.includes('--environment')) throw new Error('unreachable'); return args[1] === 'list' ? { automations: [] } : args[1] === 'runs' ? { runs: [] } : { projects: [] } }
+  main.automationPolling.startAfterMs = 0
+  main.automationPolling.file = file
+  main.automationPolling.on = () => true
+  main.hostPolling.on = () => true
+  main.hostPolling.startAfterMs = 0
+  main.hostPolling.run = async (args) => { if (args[0] === 'environment' && args[1] === 'list') return { environments: [{ id: 'env-caca', name: 'caca', runtimeId: 'rt1' }] }; throw new Error('connection refused') }
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [], truncated: false } } }) })
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  try {
+    await worker.request('sidebar.list')
+    await wait(200)
+    const snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    const caca = snap.automations?.find((a) => a.key === 'runtime:env-caca|c1')
+    assert.ok(caca, 'the saved row is shown')
+    assert.equal(caca!.stale, true)
+    assert.equal(caca!.enabled, true, 'never shown as off because its host is away')
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'runtime:env-caca|c1', action: 'run' }), { ok: false, reason: 'caca is unavailable; try when it is back.' })
+    assert.ok(!calls.some((a) => a[1] === 'run' || a[1] === 'edit'), 'nothing ran')
+  } finally {
+    await worker.deactivate()
+    Object.assign(main.automationPolling, saved); Object.assign(main.hostPolling, savedHosts)
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -7,6 +7,12 @@
 //   orca-flow capacity --on <host> [--repo <name>] [--json]   The same verdict, on a paired host
 //   orca-flow hosts [--json]                  This machine and each paired host: reachable or not, Orca
 //                                             version, RAM, agents, remote workers, worktree count
+//   orca-flow automations [--coordinator <name>] [--host <host>] [--json]   The user's Orca automations, grouped by
+//                                             owning coordinator: host, on/off, schedule, last run, next run
+//   orca-flow automations run|on|off <name|id> [--host <host>]   Run now / turn on / turn off, on its own host
+//   orca-flow automations edit <name|id> [--host <host>] -- <orca automations edit flags>
+//   orca-flow automations remove <name|id> --user-said-yes | create --user-said-yes [--host <host>] -- <orca
+//       automations create flags>             Only after the user's yes; refused (exit 1) without the flag
 //   orca-flow set --worktree <sel> [...]      Write a workstream card (coordinator, at spawn)
 //   orca-flow get [--worktree <sel>]          Print a card (default: current worktree)
 //   orca-flow resume                          Coordinator, after waking: take back the runs it coordinated
@@ -725,8 +731,27 @@ function hostsEnabled(env = process.env) {
   }
 }
 
+/** `orca-flow automations`: this Mac and (Paired hosts on) each paired host's automations, owned by coordinators. */
+async function automationsMain(args) {
+  const auto = await import('./automations.mjs')
+  const deps = {
+    orca: flow.orcaRunner(ORCA_BIN),
+    probeOrca: flow.orcaRunner(ORCA_BIN, { timeoutMs: PROBE_TIMEOUT_MS }),
+    out: (s) => console.log(s),
+    err: (s) => console.error(s),
+    now: () => new Date(),
+    hostsEnabled: hostsEnabled(),
+    coordinators: readCoordinators()
+  }
+  process.exitCode = await auto.automationsCommand(args, deps)
+}
+
 async function main() {
-  const args = parseArgs(process.argv.slice(2))
+  // After a bare `--`, everything belongs to `orca automations edit|create` and is not parsed here.
+  const argv = process.argv.slice(2)
+  const cut = argv.indexOf('--')
+  const args = parseArgs(cut === -1 ? argv : argv.slice(0, cut))
+  if (cut !== -1) args.passthrough = argv.slice(cut + 1)
   const [command] = args._
   // Off: `hosts` and anything with --on refuse before a host is looked at. Local dispatch and capacity are unchanged.
   if ((command === 'hosts' || ((command === 'dispatch' || command === 'capacity') && args.on !== undefined)) && !hostsEnabled()) {
@@ -751,6 +776,9 @@ async function main() {
     }
     case 'hosts':
       await runFlow(flow.hostsCommand, args)
+      break
+    case 'automations':
+      await automationsMain(args)
       break
     case 'set':
       console.log(JSON.stringify(setCard(args), null, 2))
@@ -788,7 +816,7 @@ async function main() {
       break
     }
     default:
-      console.log('usage: orca-flow <queue|capacity|hosts|set|get|goal|resume|summarize-run|bots|role|skills-reloaded|types|route|dispatch|plan> [options]  (see the header of scripts/orca-flow.mjs)')
+      console.log('usage: orca-flow <queue|capacity|hosts|automations|set|get|goal|resume|summarize-run|bots|role|skills-reloaded|types|route|dispatch|plan> [options]  (see the header of scripts/orca-flow.mjs)')
       process.exit(command ? 1 : 0)
   }
 }

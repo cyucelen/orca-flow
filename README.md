@@ -231,6 +231,18 @@ search. Edits you make record "you"; changes agents make show in the panel withi
 amber when only another agent would fit (not a new worktree with its dev servers), and red when
 nothing fits. Disk turns amber under 25 GB and red under 10 GB.
 
+**Automations** (off until Settings → Features → Automations is on). Under each coordinator, a clock with
+"3 on", "2 off" or "1 failed" (red), and a folded **Automations** line with a summary ("3 on · next x batch 09:00
+on caca"). Open, each Orca automation it owns (by project, else by folder; the rest sit under You) is a row like an
+agent's: an avatar in the coordinator's color with a clock badge, its agent, name, host and schedule, and its last
+and next run below; off ones are dimmed, and an off copy of one on another host folds into "+ 4 old copies on This
+Mac, all off". A click opens its card: what it does, its last three runs, Run now, Turn off or on, and Open last
+run. A failed run (anything but done, started or running, or an error; a precheck that skipped is not one) rings
+the avatar red and lands in Up next with Open run and Ask its coordinator. This Mac is read every 5 minutes (the
+Bots read's list is reused); paired hosts too while Paired hosts is on, through `--environment`. The last-known
+list of each host is kept in `~/.orca-flow/automations.json` (no prompts): a host that is away keeps its rows,
+dimmed, "seen 12 min ago". Changing a prompt or schedule, or removing one, goes through a coordinator.
+
 **Bots** (off until Settings → Features → Bots is on). Between Up next and Linear, one line per Orca bot (`orca bot list`): its avatar, name,
 what it is for, and on the right whether it waits on you, works, is paused, or when it runs next.
 A click opens its Home chat's workspace. Bots sit under the coordinator whose `coordinator.json`
@@ -302,7 +314,8 @@ Changes apply at once; there is no Save button. Close it with the × or Escape.
   ([Capacity](#capacity)).
 - **Features:** Bots (off by default; shows the Bots section, bot chats in Up next and the waiting
   count), Goals (off by default, enables the Goals section and the `orca-flow goal` commands),
-  Linear and Analytics (on by default; each shows its sidebar section). Display only:
+  Linear and Analytics (on by default; each shows its sidebar section), Paired hosts and Automations (off by
+  default; Automations shows each coordinator's Orca automations, and reads nothing new while off). Display only:
   Orca's bots, schedules and chats, your Linear credentials and the recorded usage and speed history
   are untouched. Turning Goals off preserves saved goals and disables goal reads and edits.
   While Bots is off Orca Flow does not read `orca bot list`; while Linear is off it reads

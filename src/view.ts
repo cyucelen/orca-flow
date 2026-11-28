@@ -7,7 +7,7 @@ import { askKey } from './coordinator-sessions.ts'
 // open (what it is about, the ask at a glance, one button to jump); then the coordinators tree.
 // Characters carry everything: color = project, shape = role, face = state.
 import { approvalSummary } from './approval.ts'
-import type { AgentInfo, Bot, Capacity, CockpitStats, Coordinator, HostView, LinearData, LinearIssue, LookShape, Look, SkillReloadEntry, Snapshot, StartedGroup, UpdateState, WakeOutcome, WorkspaceRow } from './protocol.ts'
+import type { AgentInfo, AutomationView, Bot, Capacity, CockpitStats, Coordinator, HostView, LinearData, LinearIssue, LookShape, Look, SkillReloadEntry, Snapshot, StartedGroup, UpdateState, WakeOutcome, WorkspaceRow } from './protocol.ts'
 import { AGY_WAITING_TIP, CODEX_WAITING_TIP, RELOAD_TIP, visibleReload } from './skill-reload.ts'
 import { mixedProviders, providerBadge, providerMark, providerOf } from './providers.ts'
 import { PROVIDER_LOGOS } from './provider-logos.ts'
@@ -58,6 +58,8 @@ export type UiState = {
   reloads?: Map<string, SkillReloadEntry>
   /** The Hosts card under the top bar, opened by the host chip (only while a host is paired). */
   hostsOpen?: boolean
+  /** The automation whose card is open under its row (its key), or none. */
+  automationOpen?: string | null
 }
 
 export const emptyUi = (): UiState => ({
@@ -943,6 +945,207 @@ export function hostsCard(snap: Pick<Snapshot, 'hosts' | 'rows' | 'capacity'>, u
   return `<div class="hosts" role="region" aria-label="Hosts"><div class="hhead"><span class="label">Hosts</span><span class="hright">${esc(right)}</span></div>${hosts.map((h) => `<div class="hentry">${entry(h)}</div>`).join('<div class="hsep"></div>')}${how}</div>`
 }
 
+// ---------- automations (Settings → Features → Automations) ----------
+
+/** A small clock: an automation's mark on its coordinator's line, its fold line and its avatar's badge. */
+export const CLOCK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 5v3.3l2.1 1.3"/></svg>'
+
+/** Automations shows only while its switch is on and the snapshot carries them (an older snapshot has none). */
+export const automationsOn = (snap: Pick<Snapshot, 'features' | 'automations'>): boolean => snap.features?.automations === true && Array.isArray(snap.automations)
+
+/** The automations under a coordinator (by key), or under You (null: no owner, or an owner not among the coordinators). */
+export function automationsUnder(snap: Pick<Snapshot, 'features' | 'automations' | 'coordinators'>, key: string | null): AutomationView[] {
+  if (!automationsOn(snap)) return []
+  const known = new Set(snap.coordinators.map((c) => c.key))
+  return snap.automations!.filter((a) => (key === null ? !a.ownerKey || !known.has(a.ownerKey) : a.ownerKey === key))
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** "09:00" today (or "today 09:00" with `today`), "tomorrow 09:00", "yesterday 21:00", "Mon 09:00" within a week, else "3 Dec 09:00". */
+export function clockWords(t: number, now: number, today = false): string {
+  const d = new Date(t)
+  const clock = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const diff = Math.round((day(d) - day(new Date(now))) / 86_400_000)
+  if (diff === 0) return today ? `today ${clock}` : clock
+  if (diff === 1) return `tomorrow ${clock}`
+  if (diff === -1) return `yesterday ${clock}`
+  if (Math.abs(diff) < 7) return `${DAY_NAMES[d.getDay()]} ${clock}`
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${clock}`
+}
+
+/** A run's status in a few words: done, started, running, skipped (precheck), failed… */
+export function runStatusWords(status: string): string {
+  return ({ completed: 'done', dispatched: 'started', running: 'running', skipped_precheck: 'skipped (precheck)', queued: 'queued', pending: 'queued' } as Record<string, string>)[status] ?? status.replace(/_/g, ' ')
+}
+
+const runOk = (status: string) => status === 'completed' || status === 'dispatched' || status === 'running'
+
+/** Pure: how many are on, off and failed. */
+export function automationCounts(list: AutomationView[]): { on: number; off: number; failed: number } {
+  return { on: list.filter((a) => a.enabled).length, off: list.filter((a) => !a.enabled).length, failed: list.filter((a) => a.failed).length }
+}
+
+/** The clock and count on a coordinator's line: "1 failed" in red, else "3 on", else "2 off". */
+export function automationCount(list: AutomationView[]): string {
+  if (!list.length) return ''
+  const n = automationCounts(list)
+  const text = n.failed ? `${n.failed} failed` : n.on ? `${n.on} on` : `${n.off} off`
+  const tip = [`${n.on} on`, n.off && `${n.off} off`, n.failed && `${n.failed} failed`].filter(Boolean).join(' · ')
+  return `<span class="acount${n.failed ? ' bad' : ''}" data-tip="${esc(`Automations: ${tip}`)}">${CLOCK}${esc(text)}</span>`
+}
+
+/** On ones by next run (unknown last), then off ones; each group keeps its name order when tied. */
+export function automationOrder(list: AutomationView[]): AutomationView[] {
+  const next = (a: AutomationView) => a.nextRunAt ?? Number.MAX_SAFE_INTEGER
+  return [...list].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.enabled ? next(a) - next(b) : 0) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key))
+}
+
+const lastAt = (a: AutomationView) => a.runs[0]?.at ?? 0
+
+/**
+ * Pure: the old copies: an off automation whose display name and owner match one on another host that is on,
+ * or that ran more recently. They fold into one line per host; the rest stay rows.
+ */
+export function oldCopies(list: AutomationView[]): { rows: AutomationView[]; copies: { host: AutomationView['host']; items: AutomationView[] }[] } {
+  const isCopy = (a: AutomationView) => !a.enabled && list.some((b) => b !== a && b.host.id !== a.host.id && b.name === a.name && b.ownerKey === a.ownerKey && (b.enabled || lastAt(b) > lastAt(a)))
+  const copies = new Map<string, { host: AutomationView['host']; items: AutomationView[] }>()
+  const rows: AutomationView[] = []
+  for (const a of list) {
+    if (!isCopy(a)) { rows.push(a); continue }
+    const g = copies.get(a.host.id) ?? { host: a.host, items: [] }
+    g.items.push(a)
+    copies.set(a.host.id, g)
+  }
+  return { rows, copies: [...copies.values()] }
+}
+
+/** The muted summary on the fold line: "3 on · next x batch 09:00 on caca", "2 off", "3 on · 1 failed". */
+export function automationSummary(list: AutomationView[], now: number): string {
+  const n = automationCounts(list)
+  const head = n.on ? `${n.on} on` : `${n.off} off`
+  if (n.failed) return `${head} · ${n.failed} failed`
+  const next = automationOrder(list).find((a) => a.enabled && a.nextRunAt !== null && !a.stale)
+  if (!next || next.nextRunAt === null) return head
+  const where = new Set(list.map((a) => a.host.id)).size > 1 || next.host.id !== 'local' ? ` on ${next.host.name}` : ''
+  return `${head} · next ${next.name} ${clockWords(next.nextRunAt, now)}${where}`
+}
+
+/** An automation's second line: its last run and next one, why it failed, or when its host was last seen. */
+export function automationLine(a: AutomationView, now: number): string {
+  const last = a.runs[0]
+  if (a.stale) return a.seenAt ? `seen ${ago(a.seenAt, now).replace(/m$/, ' min').replace(/h$/, ' h').replace(/d$/, ' d')} ago` : 'not seen yet'
+  if (a.failed && last) {
+    const what = last.runNumber !== null ? `Run ${last.runNumber}` : 'Last run'
+    const at = last.at ? ` at ${clockWords(last.at, now)}` : ''
+    return `${what} failed${at}: ${last.error ?? runStatusWords(last.status)}`
+  }
+  const next = a.enabled && a.nextRunAt ? ` · next ${clockWords(a.nextRunAt, now)}` : ''
+  if (!last) return a.enabled ? `Never ran${next}` : 'Off · never ran'
+  const when = last.at ? clockWords(last.at, now) : 'earlier'
+  if (!a.enabled) return last.trigger === 'manual' ? `Off · you ran it by hand at ${when}, ${runStatusWords(last.status)}` : `Off · last ran ${when}, ${runStatusWords(last.status)}`
+  return `Last ran ${when}, ${runStatusWords(last.status)}${next}`
+}
+
+/** The automation's agent as agent rows show it: the provider's mark and name (Claude, Codex). */
+function automationChip(agent: string | null): string {
+  if (!agent) return ''
+  const { name, mark } = providerMark({ agentType: agent } as AgentInfo)
+  const label = providerOf(agent) ? name : agent
+  return `<span class="mbadge" aria-label="${esc(label)}">${mark}<span class="mn">${esc(label)}</span></span>`
+}
+
+/** A 20 px round avatar in the coordinator's color with a clock badge (muted while off), ringed red when its last run failed. */
+export function automationAvatar(a: AutomationView, color: string, size = 20): string {
+  const face: Face = a.failed ? 'failed' : !a.enabled ? 'idle' : a.runs[0]?.status === 'running' ? 'working' : 'done'
+  const tip = a.failed ? 'Last run failed' : a.enabled ? 'On' : 'Off'
+  return `<span class="who aav${a.failed ? ' failed' : ''}${a.enabled ? '' : ' off'}" data-tip="${esc(tip)}">${character(color, 'solo', face, size, false)}<i class="aclock">${CLOCK}</i></span>`
+}
+
+const autoHost = (a: AutomationView) => (a.host.id === 'local' ? '' : hostLabel({ host: { ...a.host, stale: a.stale } }))
+
+/** One automation as a row, like an agent row: avatar, agent chip, name, host, schedule; its last and next run below. */
+function automationRow(a: AutomationView, color: string, ui: UiState, multiHost: boolean, depth: number): string {
+  const open = ui.automationOpen === a.key
+  const here = a.host.id === 'local' && multiHost ? '<span class="soft">This Mac</span>' : ''
+  const cls = `item auto${a.enabled ? '' : ' off'}${a.stale ? ' stale' : ''}${a.failed ? ' failed' : ''}${depth ? ' indent' : ''}`
+  const row = `<button class="${cls}" data-auto="${esc(a.key)}" aria-expanded="${open}">${automationAvatar(a, color)}<span class="abody"><span class="aline">${automationChip(a.agent)}<span class="t">${esc(a.name)}</span><span class="r">${autoHost(a)}${here}<span class="soft asched">${esc(a.schedule)}</span></span></span><span class="asub${a.failed && !a.stale ? ' bad' : ''}">${esc(automationLine(a, ui.now))}</span></span></button>`
+  return open ? row + automationCard(a, ui) : row
+}
+
+/**
+ * The card under a clicked automation, like the Hosts card: its name and host, what it does and when, its last
+ * three runs, Run now, Turn off or on and Open last run, and who to tell to change it.
+ */
+export function automationCard(a: AutomationView, ui: Pick<UiState, 'now' | 'status'>): string {
+  const state = a.enabled ? 'On' : 'Off'
+  const facts = [state, a.schedule, a.agent || a.path ? `${a.agent ? (providerOf(a.agent) ? providerMark({ agentType: a.agent } as AgentInfo).name : a.agent) : 'An agent'}${a.path ? ` in ${a.path}` : ''}` : '', a.missedRun].filter(Boolean).join(' · ')
+  const runs = a.runs.slice(0, 3).map((r) => {
+    const mark = runOk(r.status) && !r.error ? '<span class="rmark ok">✓</span>' : r.status === 'skipped_precheck' ? '<span class="rmark skip">–</span>' : '<span class="rmark bad">✗</span>'
+    const words = [r.runNumber !== null ? `Run ${r.runNumber}` : 'Run', r.at ? clockWords(r.at, ui.now, true) : null].filter(Boolean).join(' · ')
+    const how = [r.trigger === 'manual' ? 'by hand' : r.trigger === 'scheduled' ? 'scheduled' : null, runOk(r.status) && !r.error ? null : runStatusWords(r.status)].filter(Boolean).join(' · ')
+    return `<div class="arun">${mark}<span>${esc(words)}</span>${how ? `<span class="soft">${esc(how)}</span>` : ''}</div>`
+  }).join('')
+  const status = ui.status.get(`automation:${a.key}`)
+  const said = status ? `<div class="astatus ${status.tone}">${status.tone === 'pending' ? '<span class="refreshing"></span>' : ''}${esc(status.text)}</div>` : ''
+  const stale = a.stale ? `<div class="hsub faint">${esc(a.seenAt ? `As seen ${ago(a.seenAt, ui.now)} ago; ${a.host.name} is not answering now.` : `${a.host.name} has not answered yet.`)}</div>` : ''
+  const tell = a.owner ? `To change its prompt or schedule, or remove it, tell the ${a.owner} coordinator.` : 'To change its prompt or schedule, or remove it, tell a coordinator.'
+  return `<div class="hosts acard" role="region" aria-label="${esc(a.name)}"><div class="ahead"><span class="hn">${esc(a.name)}</span>${a.host.id === 'local' ? '<span class="soft">This Mac</span>' : autoHost(a)}</div>
+    <div class="hsub">${esc(facts)}</div>${stale}
+    <div class="label">Recent runs</div>${runs || '<div class="hsub faint">It has not run yet.</div>'}
+    ${said}<div class="jumps"><button class="jump" data-auto-act="run" data-key="${esc(a.key)}">Run now</button><button class="jump" data-auto-act="${a.enabled ? 'off' : 'on'}" data-key="${esc(a.key)}">${a.enabled ? 'Turn off' : 'Turn on'}</button><button class="jump" data-auto-last="${esc(a.key)}"${a.runs[0]?.workspaceId ? '' : ' aria-disabled="true"'}>Open last run</button></div>
+    <div class="hhow">${esc(tell)}</div></div>`
+}
+
+/** The fold key of a coordinator's automations (open while it is in ui.unfolded: folded by default). */
+export const automationsKey = (key: string) => `automations:${key}`
+
+/**
+ * A coordinator's (or You's) automations under its line: one folded summary line, and while open its automations
+ * as rows (on ones by next run, then off ones dimmed; old copies folded per host into one muted line).
+ */
+export function automationsBlock(list: AutomationView[], key: string, color: string, ui: UiState): string {
+  if (!list.length) return ''
+  const fold = automationsKey(key)
+  const open = ui.unfolded.has(fold)
+  const summary = automationSummary(list, ui.now)
+  const head = `<button class="item autosum" data-auto-fold="${esc(fold)}" aria-expanded="${open}"><span class="achev">${ICON.chev}</span><span class="aclockicon">${CLOCK}</span><span class="t"><b>Automations</b> <span class="muted">${esc(summary)}</span></span></button>`
+  if (!open) return `<div class="autos">${head}</div>`
+  const multiHost = new Set(list.map((a) => a.host.id)).size > 1
+  const { rows, copies } = oldCopies(list)
+  const body = automationOrder(rows).map((a) => automationRow(a, color, ui, multiHost, 1)).join('')
+  const folded = copies.map((g) => {
+    const k = `copies:${key}:${g.host.id}`
+    const shown = ui.unfolded.has(k)
+    const line = `<button class="item autocopies indent" data-auto-fold="${esc(k)}" aria-expanded="${shown}"><span class="t muted">+ ${g.items.length} old ${g.items.length === 1 ? 'copy' : 'copies'} on ${esc(g.host.name)}, all off</span></button>`
+    return shown ? line + automationOrder(g.items).map((a) => automationRow(a, color, ui, multiHost, 1)).join('') : line
+  }).join('')
+  return `<div class="autos">${head}${body}${folded}</div>`
+}
+
+/** Up next's automation items: each failed automation, newest failure first. */
+export function failedAutomations(snap: Pick<Snapshot, 'features' | 'automations'>): AutomationView[] {
+  if (!automationsOn(snap)) return []
+  return snap.automations!.filter((a) => a.failed).sort((a, b) => lastAt(b) - lastAt(a))
+}
+
+/** A failed automation in Up next: "<name> failed", its host, owner and its level; the error, Open run and Ask its coordinator. */
+function failedAutomationItem(a: AutomationView, coordinators: Coordinator[], ui: UiState, open: boolean): string {
+  const key = `auto:${a.key}`
+  const c = a.ownerKey ? coordinators.find((x) => x.key === a.ownerKey) : undefined
+  const level = c?.session?.summary?.priority
+  const who = c ? c.name : 'You'
+  const head = `<button class="item" data-brief="${esc(key)}" aria-expanded="${open}">${automationAvatar(a, c ? coordinatorColor(c) : NEUTRAL)}<span class="t${open ? ' strong' : ''}">${esc(`${a.name} failed`)}</span><span class="r">${autoHost(a)}${esc(who)}${level ? ` · ${level}` : ''}</span></button>`
+  if (!open) return head
+  const last = a.runs[0]
+  const what = `${last?.runNumber != null ? `Run ${last.runNumber}` : 'Its last run'} failed${last?.at ? ` · ${clockWords(last.at, ui.now, true)}` : ''}`
+  const ask = c ? `<button class="jump" data-coordinator="${esc(c.key)}">Ask ${esc(c.name)}'s coordinator</button>` : ''
+  return `${head}<div class="brief"><div class="glance"><span class="kicker">${esc(what)}</span><span>${esc(last?.error ?? runStatusWords(last?.status ?? 'failed'))}</span></div><div class="jumps"><button class="jump" data-auto-last="${esc(a.key)}">Open run</button>${ask}</div></div>`
+}
+
 // ---------- update button (top bar, left of search) ----------
 
 const UPDATE_ICON = {
@@ -1045,8 +1248,8 @@ export function upNextOrder(snap: SnapLike): Placed[] {
   return [...queued.filter((p) => !laterAsk(p.a)), ...later]
 }
 
-function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[], ui: UiState, bots: Bot[] = []): string {
-  if (placed.length === 0) return ''
+function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[], ui: UiState, bots: Bot[] = [], autos: AutomationView[] = []): string {
+  if (placed.length === 0 && autos.length === 0) return ''
   const items = placed.map((p, i) => {
     const key = askKey(p.row, p.a)
     const open = (i === 0 && !ui.closed.has(key)) || ui.opened.has(key)
@@ -1075,7 +1278,12 @@ function upNext(placed: Placed[], all: AgentInfo[], coordinators: Coordinator[],
       : `<button class="jump" ${openAttrs(p)}>Jump to session</button>`
     return `${head}<div class="brief">${about ? `<div class="about">${esc(about)}</div>` : ''}<div class="glance"><span class="kicker">${esc(needsLabel(p))}</span><span>${esc(glanceOf(p))}</span>${replyOf(p) ? `<span class="reply">Reply: ${esc(replyOf(p))}</span>` : ''}</div><div class="jumps">${jump}${reviewPr(p)}</div></div>`
   })
-  return `<section class="upnext"><div class="label">Up next · ${placed.length}</div><div class="group">${items.join('')}</div></section>`
+  // A failed automation follows the asks: it stops nothing running, but wants a look today.
+  const failed = autos.map((a, j) => {
+    const key = `auto:${a.key}`
+    return failedAutomationItem(a, coordinators, ui, (placed.length + j === 0 && !ui.closed.has(key)) || ui.opened.has(key))
+  })
+  return `<section class="upnext"><div class="label">Up next · ${placed.length + autos.length}</div><div class="group">${[...items, ...failed].join('')}</div></section>`
 }
 
 // ---------- your coordinators ----------
@@ -1298,21 +1506,25 @@ function coordinatorBlock({ c, mine, lines, auxiliary }: TreeBlock, all: AgentIn
   const foldKey = auxiliary ? auxiliaryKey(auxiliary.p) : c.key
   const folded = ui.folded.has(foldKey)
   const node: NodeState = face === 'idle' ? 'sleeping' : face === 'asks' ? 'asking' : face === 'done' ? 'done' : face === 'monitoring' ? 'monitoring' : 'working'
+  // Its automations (Settings → Features → Automations): a count on its line, a fold line and rows under its team.
+  const autos = automationsUnder(snap, c.you ? null : c.key)
+  const autoCount = automationCount(autos)
+  const autoBlock = automationsBlock(autos, c.key, color, ui)
   const ringed = !folded && mine.length > 0
   const mark = `${ringed ? headLines(trunk, node, face === 'asks' ? ask : undefined) + beam(node) : ''}${current ? FOCUS : ''}`
-  const head = `${tipped(character(color, shape, face, 28, true, ask, !ringed), tip, face === 'asks' ? ASK_TONE[ask] : '')}${providerBadge(c.session, mixed)}<span class="grow"><span class="name">${esc(c.name)}</span><span class="sub">${esc(sub)}</span></span><span class="r">${rowStatus(ui, `coordinator:${c.key}`) ?? ''}</span>`
+  const head = `${tipped(character(color, shape, face, 28, true, ask, !ringed), tip, face === 'asks' ? ASK_TONE[ask] : '')}${providerBadge(c.session, mixed)}<span class="grow"><span class="name">${esc(c.name)}</span><span class="sub">${esc(sub)}</span></span><span class="r">${rowStatus(ui, `coordinator:${c.key}`) ?? autoCount}</span>`
   const sessionStatus = c.session ? reloadMark(ui, c.session.paneKey) + modelChip(c.session)
     : activity ? `<span class="rstatus">${esc(tip)}</span>`
     : `<span class="rstatus sleeping">${c.sessions?.members.length === 0 ? 'Not started' : 'Sleeping'}</span>`
   // A coordinator's row opens its session; the chevron folds its team. You only folds.
-  const fold = mine.length ? `<button class="coord-fold" data-fold="${esc(foldKey)}" aria-expanded="${!folded}" aria-label="Fold ${esc(auxiliary ? 'auxiliary coordinator' : c.name)}">${ICON.chev}</button>` : ''
+  const fold = mine.length || (autoBlock && !auxiliary) ? `<button class="coord-fold" data-fold="${esc(foldKey)}" aria-expanded="${!folded}" aria-label="Fold ${esc(auxiliary ? 'auxiliary coordinator' : c.name)}">${ICON.chev}</button>` : ''
   const runTip = runs ? ` data-tip="${esc([...(auxiliary ? [auxiliary.p.a.title] : []), ...runs.map(r => r.objective + ' · ' + r.id)].join('\n'))}"` : ''
   const row = auxiliary
     ? `<div class="item coord${current ? ' current' : ''}" data-menu="agent:${esc(auxiliary.p.a.paneKey)}"${current ? ' aria-current="true"' : ''}>${mark}<button class="coord-open" ${openAttrs(auxiliary.p)} aria-label="Open auxiliary coordinator">${tipped(character(color, shape, face, 28, true, ask, !ringed), tip, face === 'asks' ? ASK_TONE[ask] : '')}</button>${providerBadge(auxiliary.p.a, mixed)}<button class="coord-name" ${openAttrs(auxiliary.p)}${runTip}><span class="coord-label"><span class="name">${esc(c.name)} · Auxiliary coordinator</span><span class="sub">${esc(sub)}</span></span></button><span class="r">${modelChip(auxiliary.p.a)}</span>${fold}</div>`
     : c.you
     ? `<button class="item coord" data-fold="${esc(c.key)}" aria-expanded="${!folded}">${mark}${head}</button>`
-    : `<div class="item coord${current ? ' current' : ''}" data-menu="coordinator:${esc(c.key)}"${current ? ' aria-current="true"' : ''}>${mark}<button class="coord-open" data-coordinator="${esc(c.key)}" aria-label="Open ${esc(c.name)}">${tipped(character(color, shape, face, 28, true, ask, !ringed), tip, face === 'asks' ? ASK_TONE[ask] : '')}</button>${handoverBadge(c, snap, mixed, ui.status.get(`coordinator:${c.key}`))}<button class="coord-name" data-coordinator="${esc(c.key)}" aria-label="Open ${esc(c.name)}"${runTip}><span class="coord-label"><span class="name">${esc(c.name)}</span><span class="sub">${esc(sub)}</span></span></button><span class="r">${rowStatus(ui, `coordinator:${c.key}`, true) ?? sessionStatus}</span>${fold}</div>`
-  return `<section class="coordinator">${row}${folded || !body ? '' : `<div class="group">${body}</div>`}</section>`
+    : `<div class="item coord${current ? ' current' : ''}" data-menu="coordinator:${esc(c.key)}"${current ? ' aria-current="true"' : ''}>${mark}<button class="coord-open" data-coordinator="${esc(c.key)}" aria-label="Open ${esc(c.name)}">${tipped(character(color, shape, face, 28, true, ask, !ringed), tip, face === 'asks' ? ASK_TONE[ask] : '')}</button>${handoverBadge(c, snap, mixed, ui.status.get(`coordinator:${c.key}`))}<button class="coord-name" data-coordinator="${esc(c.key)}" aria-label="Open ${esc(c.name)}"${runTip}><span class="coord-label"><span class="name">${esc(c.name)}</span><span class="sub">${esc(sub)}</span></span></button><span class="r">${rowStatus(ui, `coordinator:${c.key}`, true) ?? `${autoCount}${sessionStatus}`}</span>${fold}</div>`
+  return `<section class="coordinator">${row}${folded || !body ? '' : `<div class="group">${body}</div>`}${folded || auxiliary ? '' : autoBlock}</section>`
 }
 
 // ---------- the tree's order, and the Option+1..9 chat shortcuts ----------
@@ -1359,7 +1571,7 @@ function treeRails(lines: TreeBlock['lines'], index: number, trunk: number): str
  * coordinator wakes up or goes to sleep. The tree holds every open session in its place: what runs,
  * done agents with work in flight, and finished ones (dimmed) that still hold a terminal.
  */
-function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'>): TreeBlock[] {
+function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'>, keepYou = false): TreeBlock[] {
   const all = snap.rows.flatMap((r) => r.agents)
   const placed: Placed[] = snap.rows.flatMap((row) => row.agents.map((a) => ({ a, row })))
   // A closed folder conversation (folderRows: live === false) leaves the tree like every sleeping
@@ -1378,7 +1590,8 @@ function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'>): TreeBlock[] 
   return [...snap.coordinators.filter(awake), you, ...snap.coordinators.filter((c) => !awake(c))].flatMap((c) => {
     const mine = teamOf(c.key).sort(byStart)
     // You only shows when you have chats; a coordinator always shows, so you can open it.
-    if ('you' in c && mine.length === 0) return []
+    // (and, in the drawn tree, when automations no coordinator owns sit under it)
+    if ('you' in c && mine.length === 0 && !keepYou) return []
     const panes = new Set(mine.map((p) => p.a.paneKey))
     const parent = (p: Placed) => c.split?.parents[p.a.paneKey] ?? p.a.leadPane
     const auxiliaries = (c.split?.auxiliary ?? []).flatMap(root => {
@@ -1551,14 +1764,14 @@ export function render(given: Snapshot, state: UiState, linearData: LinearData |
   }
 
   // Sleep and remove are in the rows' menus.
-  const tree = treeBlocks(snap).map((b) => coordinatorBlock(b, all, snap, ui, mixed)).join('')
+  const tree = treeBlocks(snap, automationsUnder(snap, null).length > 0).map((b) => coordinatorBlock(b, all, snap, ui, mixed)).join('')
 
   return {
     cockpit: cockpit(snap, ui),
     copen,
     ...goalsOut,
     main: `${summaryNotice(snap.summaryFailure)}<div class="tree">${treeLabel(ui)}${tree || '<div class="empty">No agents running</div>'}<button class="newcoord" data-new-coordinator>${ICON.plus}New coordinator</button></div>`,
-    attention: upNext(asking, all, snap.coordinators, ui, snap.bots ?? []),
+    attention: upNext(asking, all, snap.coordinators, ui, snap.bots ?? [], failedAutomations(snap)),
     bots: botsSection(snap, ui),
     linear: linearSection(snap, ui, linear)
   }
