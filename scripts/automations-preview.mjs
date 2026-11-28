@@ -58,13 +58,34 @@ const failed = today()
 failed[0] = { ...failed[0], failed: true, runs: [run(119, 'failed', 'scheduled', now - 40 * MIN, 'Agent exited with code 1 before the batch finished.'), ...failed[0].runs.slice(0, 2)] }
 const stale = today().map((a) => (a.host.id === CACA.id ? { ...a, stale: true, seenAt: now - 12 * MIN } : a))
 const fixtures = { folded: snapshot(today()), open: snapshot(today()), card: snapshot(today()), copies: snapshot(today()), failed: snapshot(failed), stale: snapshot(stale) }
+// sessions-before / sessions-after: caca's real worktree (4 run sessions, one of them waiting on you, and the manual "(handover)"
+// chat) with the automations' pane keys known (after) or not (before: what the sidebar did until runs named their panes).
+const PANES = { c189: 'b8734a4b-8263-4886-b066-4222e7291e90:3875d7da-f1ab-4b5d-9fe8-7b7c96b214fe', c188: '3e1748d1-4017-42db-a1db-b66b5a0bc6b9:7c6574be-d86d-4ec0-955d-7f0fa7051613', c187: '719a1a19-51da-40be-90b5-000f92ab15ec:5d54a5f3-bde7-405a-944b-447e9004a554', x118: 'fa079f3d-f2dd-42b5-a9cc-80d5fb8a7f3b:dbe3ae9f-8a95-49a4-8502-19abbd151700', handover: 'a6f6de46-aeca-4268-bcb4-4d3abb57dc0d:35c6b4ac-72f6-4362-9736-13d7b557017b' }
+const cacaPane = (k) => `${CACA.id}|${PANES[k]}`
+const cacaRow = () => ({
+  id: `remote:${CACA.id}|repo1::/home/cacaking/reputation`, name: 'cyucelen/reputation', branch: 'cyucelen/reputation', repo: 'reputation', path: '/home/cacaking/reputation', main: true, state: 'waiting', priority: null, card: null, parentId: null,
+  liveTerminals: 5, pinned: false, unread: false, active: false, workspaceStatus: null, lastActivityAt: now - MIN, createdAt: 0, pr: null, host: { id: CACA.id, name: 'caca', stale: false },
+  agents: [
+    agent(cacaPane('handover'), 'Orca mail check', { state: 'waiting', question: 'Which inbox item first?', terminal: null }),
+    agent(cacaPane('c187'), 'reputation: conversations run 187', { state: 'done', terminal: null }),
+    agent(cacaPane('x118'), 'reputation: x batch run 118', { state: 'done', terminal: null }),
+    agent(cacaPane('c188'), 'reputation: conversations run 188', { state: 'done', terminal: null }),
+    agent(cacaPane('c189'), 'reputation: conversations run 189', { state: 'waiting', question: 'Post this reply to xbridge?', terminal: null })
+  ]
+})
+const withPanes = (list, on) => list.map((a) => (a.key === 'runtime:env-caca|cv' ? { ...a, panes: on ? [{ runNumber: 189, status: 'completed', paneKey: PANES.c189 }, { runNumber: 188, status: 'completed', paneKey: PANES.c188 }, { runNumber: 187, status: 'completed', paneKey: PANES.c187 }] : [] } : a.key === 'runtime:env-caca|xb' ? { ...a, panes: on ? [{ runNumber: 118, status: 'completed', paneKey: PANES.x118 }] : [] } : a))
+const sessions = (on) => ({ ...snapshot(withPanes(today(), on)), rows: [cacaRow()] })
+fixtures['sessions-before'] = sessions(false)
+fixtures['sessions-after'] = sessions(true)
 /** What each state clicks after the first draw (CSS selectors, in order). */
 const clicks = {
   open: ['[data-auto-fold="automations:reputation"]', '[data-auto-fold="automations:firstview"]'],
   card: ['[data-auto-fold="automations:reputation"]', '[data-auto="runtime:env-caca|xb"]'],
   copies: ['[data-auto-fold="automations:reputation"]', '[data-auto-fold="copies:reputation:local"]'],
   failed: ['[data-auto-fold="automations:reputation"]'],
-  stale: ['[data-auto-fold="automations:reputation"]']
+  stale: ['[data-auto-fold="automations:reputation"]'],
+  'sessions-before': ['[data-auto-fold="automations:reputation"]'],
+  'sessions-after': ['[data-auto-fold="automations:reputation"]']
 }
 
 const bridge = `<script>

@@ -14,9 +14,14 @@
 //   and environment id, its projects (id and name, for ownership) and only what the rows need (no prompt).
 //   A host that does not answer, or that the host poller calls unavailable, keeps its rows, stale, with when
 //   they were seen; never dropped, never shown as off because of it.
+// - Run → session: the read asks for the PANE_RUNS_LIMIT newest runs and keeps, per host, those that carry a
+//   `terminalPaneKey` (paneRuns: automation id, run number, status, the host's own pane key, time). Earlier reads'
+//   pane runs are kept too (merged by automation and run number, newest MAX_PANE_RUNS), so a run that fell out of
+//   the window keeps its still-open session attached. A failed runs read changes nothing. The file is version 2;
+//   a version 1 file (no paneRuns) still loads.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { displayName, failedRun, missedRunInWords, readAutomations, scheduleInWords, withOwners, type AutomationItem, type OwnerCoordinator } from '../skills/orca-flow/scripts/automations.mjs'
+import { displayName, failedRun, missedRunInWords, readAutomations, scheduleInWords, withOwners, type AutomationItem, type OwnerCoordinator, type PaneRun } from '../skills/orca-flow/scripts/automations.mjs'
 import { LOCAL_HOST, PROBE_TIMEOUT_MS, safeReason } from '../skills/orca-flow/scripts/hosts.mjs'
 import type { HostRun, HostTarget } from './hosts.ts'
 import type { AutomationView } from './protocol.ts'
@@ -27,6 +32,8 @@ export const LIST_FRESH_MS = 5 * 60_000
 /** Data older than this (two missed reads) is stale even when its host answers. */
 export const STALE_AFTER_MS = 2 * READ_EVERY_MS + 60_000
 export const TICK_MS = 5_000
+/** The most pane runs kept per host (one small object each): the newest by time. */
+export const MAX_PANE_RUNS = 200
 export const LOCAL_NAME = 'This Mac'
 
 /** What a row needs of an automation (no prompt): what automations.json keeps. */
@@ -37,6 +44,8 @@ type Entry = {
   environmentId: string | null
   items: SavedItem[]
   projects: Project[]
+  /** The runs that named their session's pane (see the header), newest first. */
+  paneRuns: PaneRun[]
   seenAt: number | null
   /** The items came from a read of this session (not from automations.json). */
   fresh: boolean
@@ -46,16 +55,33 @@ type Entry = {
   due: number
 }
 
-const FILE_VERSION = 1
-type Saved = { id: string; name: string; environmentId: string | null; seenAt: number | null; projects: Project[]; items: SavedItem[] }
+const FILE_VERSION = 2
+type Saved = { id: string; name: string; environmentId: string | null; seenAt: number | null; projects: Project[]; items: SavedItem[]; paneRuns?: PaneRun[] }
 
 /** Pure: automations.json's text → saved hosts; anything broken reads as none. */
 export function parseSaved(text: string): Saved[] {
   try {
     const d = JSON.parse(text)
-    if (d?.version !== FILE_VERSION || !Array.isArray(d.hosts)) return []
+    if ((d?.version !== 1 && d?.version !== FILE_VERSION) || !Array.isArray(d.hosts)) return []
     return d.hosts.filter((h: any) => typeof h?.id === 'string' && typeof h.name === 'string' && Array.isArray(h.items))
   } catch { return [] }
+}
+
+/** Pure: the saved pane runs that are well formed (anything else is dropped). */
+export const validPaneRuns = (v: unknown): PaneRun[] =>
+  (Array.isArray(v) ? v : []).filter((r) => typeof r?.automationId === 'string' && typeof r.paneKey === 'string' && r.paneKey !== '' && typeof r.status === 'string')
+    .map((r) => ({ automationId: r.automationId, runNumber: typeof r.runNumber === 'number' ? r.runNumber : null, status: r.status, paneKey: r.paneKey, at: typeof r.at === 'number' ? r.at : null }))
+
+/**
+ * Pure: the pane runs after a read: the read's runs win (their status is current), earlier ones stay when the read no
+ * longer reaches them; newest first, at most MAX_PANE_RUNS. Two runs are the same when automation and number agree
+ * (a run without a number is the same when its pane key agrees).
+ */
+export function mergePaneRuns(kept: PaneRun[], read: PaneRun[]): PaneRun[] {
+  const id = (r: PaneRun) => `${r.automationId}|${r.runNumber ?? `pane:${r.paneKey}`}`
+  const all = new Map<string, PaneRun>()
+  for (const r of [...kept, ...read]) all.set(id(r), r)
+  return [...all.values()].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, MAX_PANE_RUNS)
 }
 
 /** Pure: an item as automations.json keeps it: no prompt, no owner (owners are worked out at each view). */
@@ -105,7 +131,8 @@ export function viewsOf(entries: Entry[], targets: HostTarget[] | null, coordina
       host: { id: it.host.id, name: it.host.id === LOCAL_HOST ? LOCAL_NAME : e.host.name },
       name: displayName(it.name, owner), agent: it.agentId, enabled: it.enabled, schedule: scheduleInWords(it.rrule, it.timezone),
       nextRunAt: it.nextRunAt, path: it.path, missedRun: missedRunInWords(it.missedRunPolicy, it.missedRunGraceMinutes),
-      runs, failed: failedRun(runs[0] ?? null), stale, seenAt: e.seenAt
+      runs, failed: failedRun(runs[0] ?? null), stale, seenAt: e.seenAt,
+      panes: e.paneRuns.filter((r) => r.automationId === it.id).map(({ runNumber, status, paneKey }) => ({ runNumber, status, paneKey }))
     }
   })
 }
@@ -126,17 +153,17 @@ export function createAutomationsPoller(opts: { run: HostRun; file?: string | nu
   let lastWritten = ''
   let lastSignature = ''
 
-  const fresh = (host: { id: string; name: string }, environmentId: string | null): Entry => ({ host, environmentId, items: [], projects: [], seenAt: null, fresh: false, ok: null, reason: null, due: 0 })
+  const fresh = (host: { id: string; name: string }, environmentId: string | null): Entry => ({ host, environmentId, items: [], projects: [], paneRuns: [], seenAt: null, fresh: false, ok: null, reason: null, due: 0 })
 
   if (opts.file && existsSync(opts.file)) {
     let text = ''
     try { text = readFileSync(opts.file, 'utf8') } catch {}
-    for (const s of parseSaved(text)) entries.set(s.id, { ...fresh({ id: s.id, name: s.name }, s.environmentId ?? null), seenAt: s.seenAt ?? null, projects: Array.isArray(s.projects) ? s.projects : [], items: s.items })
+    for (const s of parseSaved(text)) entries.set(s.id, { ...fresh({ id: s.id, name: s.name }, s.environmentId ?? null), seenAt: s.seenAt ?? null, projects: Array.isArray(s.projects) ? s.projects : [], items: s.items, paneRuns: validPaneRuns(s.paneRuns) })
     lastWritten = JSON.stringify({ version: FILE_VERSION, hosts: [...entries.values()].map(savedOf) })
   }
 
   function savedOf(e: Entry): Saved {
-    return { id: e.host.id, name: e.host.name, environmentId: e.environmentId, seenAt: e.seenAt, projects: e.projects.map((p) => ({ id: p.id, displayName: p.displayName })), items: e.items }
+    return { id: e.host.id, name: e.host.name, environmentId: e.environmentId, seenAt: e.seenAt, projects: e.projects.map((p) => ({ id: p.id, displayName: p.displayName })), items: e.items, paneRuns: e.paneRuns }
   }
 
   function persist(): void {
@@ -155,7 +182,7 @@ export function createAutomationsPoller(opts: { run: HostRun; file?: string | nu
   }
 
   function changed(): void {
-    const sig = JSON.stringify([...entries.values()].map((e) => [e.host.id, e.ok, e.fresh, e.items]))
+    const sig = JSON.stringify([...entries.values()].map((e) => [e.host.id, e.ok, e.fresh, e.items, e.paneRuns]))
     if (sig === lastSignature) return
     lastSignature = sig
     opts.onChange?.()
@@ -191,6 +218,8 @@ export function createAutomationsPoller(opts: { run: HostRun; file?: string | nu
       if (h.ok) {
         e.items = h.items.map(savedItem)
         e.projects = h.projects.filter((p) => typeof p?.id === 'string' && typeof p.displayName === 'string').map((p) => ({ id: p.id, displayName: p.displayName }))
+        // Runs unreadable (null): the pane runs known so far stay; nothing is concluded from a missing read.
+        if (h.paneRuns) e.paneRuns = mergePaneRuns(e.paneRuns, h.paneRuns)
         e.seenAt = at
         e.fresh = true
         e.ok = true
