@@ -4,8 +4,18 @@ import * as main from './worker.ts'
 import type { ModelChoice } from './routing.ts'
 import { canRemove, monitoring, nextTarget, waitingQueue } from './rank.ts'
 import { assignCoordinators, COORDINATOR_FILE, deleteFolder, isCoordinatorHome, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, writeLinearMemory, writeLook, writeOwners } from './coordinators.ts'
-import { buildCockpit, removeWorktree } from './cockpit.ts'
+import { buildCockpit, removeWorktree, sleepRemote } from './cockpit.ts'
 import { emptyUi, render } from './view.ts'
+import { createHostPoller, type RemoteHosts } from './hosts.ts'
+import { relabelWorktrees } from '../skills/orca-flow/scripts/hosts.mjs'
+
+// A mounted worker never reaches the real Orca for a paired host: its poller's commands all fail here.
+main.hostPolling.run = async () => { throw new Error('no Orca in tests') }
+main.hostPolling.on = () => true // the Paired hosts switch; the switch tests below change it
+// Automations stays off in mounted workers unless a test turns it on; its commands never reach Orca either.
+main.automationPolling.run = async () => { throw new Error('no Orca in tests') }
+main.automationPolling.on = () => false
+main.automationPolling.reuseBotsList = false
 
 const ps: main.PsWorktree[] = [
   {
@@ -1888,4 +1898,480 @@ test('usage.open: with a workspace focused it writes the stub in its folder and 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// ---------- paired hosts (src/hosts.ts) ----------
+
+const CACA = { id: 'runtime:env-caca', name: 'caca' }
+/** The same repo, branch, path and panes on this machine and on caca. */
+const twin = (hostId = 'local'): main.PsWorktree => ({
+  hostId, worktreeId: 'repo1::/Users/me/reputation', identity: { key: 'wt:rep' }, path: '/Users/me/reputation', repo: 'reputation', branch: 'refs/heads/main', displayName: 'reputation', liveTerminalCount: 2, lastActivityAt: 7,
+  agents: [
+    { paneKey: 'tab1:leaf1', state: 'done', agentType: 'claude', conversationName: 'Lead', orcaSessionId: 'sess-1' },
+    { paneKey: 'tab1:leaf2', parentPaneKey: 'tab1:leaf1', state: 'waiting', agentType: 'claude', conversationName: 'Worker', toolName: 'AskUserQuestion', toolInput: '{"questions":[{"question":"Ship it?"}]}' }
+  ]
+})
+const remoteOf = (worktrees: main.PsWorktree[], stale = false): RemoteHosts => ({
+  hosts: [{ id: CACA.id, name: CACA.name, kind: 'paired', state: stale ? 'unavailable' : 'reachable', stale, checkedAt: 1, seenAt: 1, version: '1.4.232', reason: stale ? 'host unreachable' : null, memory: { totalGB: 128, availableGB: 96, at: 1 }, agents: ['claude'], remoteWorkers: true }],
+  worktrees: [{ host: { ...CACA, stale, seenAt: 1 }, worktrees: relabelWorktrees(worktrees, CACA) }]
+})
+const noLineage = { dispatcherOf: new Map<string, string>(), paneOf: new Map<string, string>() }
+
+test('duplicate identities: the same repo, branch, path and pane on this machine and on caca stay two rows, never merged or nested across hosts', () => {
+  const local = main.fromPs([twin()])
+  const remote = main.remoteRowsOf(remoteOf([twin()]), local, [], noLineage)
+  assert.equal(remote.length, 1)
+  const [l] = assignCoordinators(local, [], noLineage)
+  const [r] = remote
+  assert.equal(l.id, 'identity:wt:rep')
+  assert.equal(r.id, 'remote:runtime:env-caca|repo1::/Users/me/reputation') // never from name, branch or path
+  assert.notEqual(r.id, l.id)
+  assert.equal(l.host, undefined) // a local row is unchanged
+  assert.deepEqual(r.host, { id: 'runtime:env-caca', name: 'caca', stale: false, seenAt: 1 })
+  assert.deepEqual([r.repo, r.branch, r.path], [l.repo, l.branch, l.path])
+  assert.deepEqual(r.agents.map((a) => a.paneKey), ['runtime:env-caca|tab1:leaf1', 'runtime:env-caca|tab1:leaf2'])
+  // Each worker nests under its own host's lead only.
+  assert.equal(l.agents[1].leadPane, 'tab1:leaf1')
+  assert.equal(r.agents[1].leadPane, 'runtime:env-caca|tab1:leaf1')
+  assert.ok(r.agents.every((a) => a.coordinator === 'you' && a.terminal === null && a.summary === null))
+  assert.equal(r.agents[0].orcaSession, 'sess-1') // kept on the row, never used to join
+  assert.equal(r.active, false)
+  // A local agent whose parent pane is the same string as caca's never nests under caca's.
+  const orphan = main.fromPs([{ ...twin(), agents: [{ paneKey: 'tab9:x', parentPaneKey: 'tab1:leaf1', state: 'working' }] }])
+  const placed = assignCoordinators([...orphan, ...remote.map((x) => ({ ...x, path: null }))], [], noLineage)[0].agents[0]
+  assert.equal(placed.leadPane, null)
+})
+
+test("remote rows read nothing local: no summary, card, transcript or plugin id; a caca bot's row is no bot here", () => {
+  const rows = main.remoteRowsOf(remoteOf([{ ...twin(), bot: 'nightly', isActive: true }]), [], [], noLineage)
+  assert.equal(rows[0].bot, undefined)
+  assert.equal(rows[0].card, null)
+  assert.equal(rows[0].agents[0].title, 'Lead')
+  // Without a worktree id a remote row has no id at all, so it is left out, never given a local one.
+  assert.deepEqual(main.remoteRowsOf(remoteOf([{ ...twin(), worktreeId: undefined }]), [], [], noLineage), [])
+})
+
+test('a worker a local lead dispatched to caca nests under that lead when its record names its host and pane (field names unverified)', async () => {
+  const { loadLineage } = await import('./coordinators.ts')
+  const coordinators = [{ key: 'alpha', name: 'alpha', repos: [], about: '', dir: '/c/alpha', workspaceId: null, sessions: { version: 1, current: 'c', members: [{ id: 'c', terminals: ['term-coord'], panes: ['p:coord'] }] } }] as any
+  const local = main.fromPs([
+    { identity: { key: 'home' }, displayName: 'alpha', repo: 'alpha', path: '/c/alpha', agents: [{ paneKey: 'p:coord', state: 'working' }] },
+    { identity: { key: 'w' }, displayName: 'checkout', repo: 'shop', agents: [{ paneKey: 'p:lead', state: 'working' }] }
+  ])
+  const workerList: string[][] = []
+  // UNVERIFIED: `projection.host.id` is what a local record carries (`local`); `paneKey` on a remote record is a guess.
+  const workers = [
+    { taskId: 't-lead', agentTerminalHandle: 'term-lead', workerState: 'running', terminalState: 'retained', dispatchId: 'd-lead', projection: { host: { kind: 'local', id: 'local' }, parent: null } },
+    { taskId: 't-remote', agentTerminalHandle: 'term-lead-twin', workerState: 'running', terminalState: 'active', dispatchId: 'd-remote', paneKey: 'tab1:leaf1', projection: { host: { kind: 'runtime', id: 'runtime:env-caca' }, parent: { taskId: 't-lead' } } },
+    // A remote worker whose record names no pane, with a handle that is also a local terminal's: it stays with 'you'.
+    { taskId: 't-anon', agentTerminalHandle: 'term-lead', workerState: 'running', terminalState: 'active', dispatchId: 'd-anon', projection: { host: { id: 'runtime:env-caca' }, parent: { taskId: 't-lead' } } }
+  ]
+  const run = async (args: string[]) => {
+    if (args[0] === 'terminal' && args[1] === 'list') return { terminals: [{ handle: 'term-coord', tabId: 'p', leafId: 'coord' }, { handle: 'term-lead', tabId: 'p', leafId: 'lead' }] }
+    if (args[1] === 'run-list') return { runs: [{ id: 'run-a', coordinator_handle: 'term-coord' }] }
+    if (args[1] === 'worker-list') { workerList.push(args); return { workers: args.includes('--include-remote') ? workers : workers.slice(0, 1) } }
+    throw new Error(`unexpected ${args.join(' ')}`)
+  }
+  const plain = await loadLineage(run, 1_000_000, true)
+  assert.ok(!workerList[0].includes('--include-remote')) // no paired host: the same command as before
+  assert.deepEqual([...plain.dispatcherOf.keys()], ['p:lead'])
+  const lineage = await loadLineage(run, 1_000_000, true, { includeRemote: true })
+  assert.ok(workerList[1].includes('--include-remote'))
+  assert.equal(lineage.dispatcherOf.get('runtime:env-caca|tab1:leaf1'), 'term-lead')
+  assert.equal(lineage.dispatchOf?.get('runtime:env-caca|tab1:leaf1'), 'open')
+  assert.equal(lineage.dispatchIdOf?.has('runtime:env-caca|tab1:leaf1'), false) // routes and token links read local panes only
+  assert.equal(lineage.dispatcherOf.get('p:lead'), 'term-coord') // the anonymous remote worker took nothing from the local lead's pane
+  // caca also has an agent whose pane id is the local lead's own ('p:lead'): it is not that lead, and nests under nothing.
+  const remote = main.remoteRowsOf(remoteOf([{ ...twin(), agents: [{ paneKey: 'tab1:leaf1', state: 'working' }, { paneKey: 'tab1:leaf3', state: 'working' }, { paneKey: 'p:lead', state: 'working' }] }]), local, coordinators, lineage)
+  const [nested, mine, namesake] = remote[0].agents
+  assert.deepEqual([nested.coordinator, nested.leadPane, nested.dispatch, nested.terminal], ['alpha', 'p:lead', 'open', null])
+  assert.deepEqual([mine.coordinator, mine.leadPane], ['you', null])
+  assert.deepEqual([namesake.paneKey, namesake.coordinator, namesake.leadPane, namesake.dispatch, namesake.terminal], ['runtime:env-caca|p:lead', 'you', null, null, null])
+  // The local lead keeps its own place: the remote namesake changes nothing for it.
+  const localLead = assignCoordinators(local, coordinators, lineage)[1].agents[0]
+  assert.deepEqual([localLead.coordinator, localLead.terminal], ['alpha', 'term-lead'])
+})
+
+test('no paired host (no poller data, an empty or failing environment list): the snapshot is what it was without hosts', async () => {
+  const orca = { host: { call: async () => ({ workspaces: [], truncated: false }) }, log: () => {} }
+  const local = [twin()]
+  const failing = createHostPoller({ run: async () => { throw new Error('environment list failed') }, now: () => 1 })
+  failing.tick()
+  await failing.idle()
+  const empty = createHostPoller({ run: async () => ({ environments: [] }), now: () => 1 })
+  empty.tick()
+  await empty.idle()
+  const [before, none, fail, emptied] = await Promise.all([
+    main.snapshot(orca as never, async () => local, () => {}, false),
+    main.snapshot(orca as never, async () => local, () => {}, false, () => null),
+    main.snapshot(orca as never, async () => local, () => {}, false, () => failing.view()),
+    main.snapshot(orca as never, async () => local, () => {}, false, () => empty.view())
+  ])
+  assert.equal(before.source, 'cli')
+  for (const s of [none, fail, emptied]) assert.equal(JSON.stringify(s), JSON.stringify(before))
+  assert.equal('hosts' in before, false)
+  assert.ok(before.rows.every((r) => r.host === undefined))
+})
+
+test('caca paired: its rows follow this machine\'s with host labels, the hosts list it, and local capacity ignores its agents', async () => {
+  const orca = { host: { call: async () => ({ workspaces: [], truncated: false }) }, log: () => {} }
+  const [local, paired, stale] = await Promise.all([
+    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => null),
+    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => remoteOf([twin(), { ...twin(), worktreeId: 'repo1::/Users/me/other', identity: { key: 'wt:other' }, liveTerminalCount: 5 }])),
+    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => remoteOf([twin()], true))
+  ])
+  assert.deepEqual(paired.rows.slice(0, local.rows.length), local.rows) // local rows unchanged, first
+  const remote = paired.rows.filter((r) => r.host)
+  assert.deepEqual(remote.map((r) => [r.id, r.host?.name]), [['remote:runtime:env-caca|repo1::/Users/me/reputation', 'caca'], ['remote:runtime:env-caca|repo1::/Users/me/other', 'caca']])
+  assert.deepEqual(paired.capacity, local.capacity)
+  assert.deepEqual(paired.hosts?.map((h) => [h.id, h.kind, h.state]), [['local', 'local', 'reachable'], ['runtime:env-caca', 'paired', 'reachable']])
+  // Unreachable: its last rows stay, marked stale, and the host says why.
+  assert.deepEqual(stale.rows.filter((r) => r.host).map((r) => r.host?.stale), [true])
+  assert.equal(stale.hosts?.[1].reason, 'host unreachable')
+  // Never in what reaches local summaries or skill reloads; a remote ask does count as waiting (it shows in Up next).
+  assert.ok(main.summaryAgents(paired).every((t) => !t.agent.paneKey.startsWith('runtime:')))
+  assert.equal(main.statusOf(local).text, '1 waiting')
+  assert.equal(main.statusOf(paired).text, '3 waiting')
+  const asked: string[] = []
+  main.requestReload(paired, 'all', '/skill', { hashOf: () => 'h', write: (_d, targets) => { asked.push(...targets.map((t) => t.pane)); return { id: 'r', hash: 'h', count: targets.length } }, sessionOf: () => null })
+  assert.ok(asked.every((p) => !p.startsWith('runtime:')))
+  // Focus follows this machine only: a caca row named like the focused workspace is not focused.
+  const focused = main.withFocus(paired, { branch: 'refs/heads/main', displayName: 'reputation', terminals: [] })
+  assert.ok(focused.rows.filter((r) => r.host).every((r) => !r.active))
+})
+
+test('this machine as a host: reachable, its memory from the local capacity data', () => {
+  assert.deepEqual(main.localHost({ availableGB: 12.34, totalGB: 64, agentGB: 1, envGB: {} }, 5, 'mac'), { id: 'local', name: 'mac', kind: 'local', state: 'reachable', stale: false, checkedAt: 5, seenAt: 5, version: null, reason: null, memory: { totalGB: 64, availableGB: 12.3, at: 5 }, agents: null, remoteWorkers: null })
+  assert.equal(main.localHost({ availableGB: null, totalGB: null, agentGB: 1, envGB: {} }, 0).memory, null)
+})
+
+test('remote row actions are refused with a plain reason, before any host call or command', async () => {
+  const rows = main.remoteRowsOf(remoteOf([twin()]), [], [], noLineage)
+  assert.equal(main.remoteRefusal(['remote:runtime:env-caca|repo1::/Users/me/reputation'], rows), "caca's worktrees open from Orca's own sidebar")
+  assert.equal(main.remoteRefusal(['runtime:env-caca|tab1:leaf2'], rows), "caca's worktrees open from Orca's own sidebar")
+  assert.equal(main.remoteRefusal(['runtime:env-caca|gone'], [], remoteOf([]).hosts), "caca's worktrees open from Orca's own sidebar")
+  assert.equal(main.remoteRefusal(['identity:wt:rep', 'tab1:leaf1', undefined], rows), null)
+
+  const host = mockHost({ results: { 'statusBar.update': {}, 'workspace.open': { opened: true }, 'workspace.list': { workspaces: [], truncated: false } } })
+  const worker = await mountWorker(main, { host })
+  const id = 'remote:runtime:env-caca|repo1::/Users/me/reputation'
+  const reason = /worktrees open from Orca's own sidebar/
+  const open = await worker.request('sidebar.open', { workspaceId: id, terminal: 'term-x' }) as { opened: boolean; reason?: string }
+  assert.equal(open.opened, false)
+  assert.match(open.reason ?? '', reason)
+  const removed = await worker.request('sidebar.removeWorktree', { workspaceId: id, force: true }) as { removed: boolean; reason?: string }
+  assert.equal(removed.removed, false)
+  assert.match(removed.reason ?? '', reason)
+  const closed = await worker.request('sidebar.closeSessions', { panes: ['tab1:leaf1', 'runtime:env-caca|tab1:leaf1'] }) as { closed: number; reason?: string }
+  assert.equal(closed.closed, 0)
+  assert.match(closed.reason ?? '', reason)
+  const resumed = await worker.request('sidebar.resumeConversation', { workspaceId: id, pane: 'runtime:env-caca|tab1:leaf1' }) as { ok: boolean; error?: string }
+  assert.equal(resumed.ok, false)
+  assert.match(resumed.error ?? '', reason)
+  const priority = await worker.request('sidebar.setPriority', { workspaceId: id, priority: 'P0' }) as { ok: boolean; error?: string }
+  assert.equal(priority.ok, false)
+  assert.match(priority.error ?? '', reason)
+  assert.deepEqual(host.callsOf('workspace.open'), [])
+  await worker.deactivate()
+})
+
+test("a paired host's turn summaries show on its own agents only; local agents never read them, nor it theirs", () => {
+  const remoteCard = { title: 'Status check', about: 'a', goal: '', since: '', glance: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P1', role: 'solo', updatedAt: 1, remote: { hostId: 'runtime:env-caca', key: 'k', at: 1 }, orcaSession: 'sess-1' }
+  const localCard = { ...remoteCard, title: 'Local card', remote: undefined, priority: 'P0' }
+  const summaries = { 'runtime_env-caca_tab1_leaf1': remoteCard, 'tab1_leaf2': localCard } as never
+  const [r] = main.remoteRowsOf(remoteOf([twin()]), [], [], noLineage, {}, summaries)
+  assert.equal(r.agents[0].summary?.title, 'Status check')
+  assert.equal(r.agents[0].title, 'Status check')
+  assert.equal(r.priority, 'P1')
+  assert.equal(r.agents[1].summary, null, "a local card under the same pane id is not caca's")
+  // Another conversation in the same pane, or another host: not this card.
+  assert.equal(main.remoteSummary(summaries, 'runtime:env-caca', { paneKey: 'runtime:env-caca|tab1:leaf1', orcaSession: 'sess-2' }), null)
+  assert.equal(main.remoteSummary(summaries, 'runtime:other', { paneKey: 'runtime:env-caca|tab1:leaf1', orcaSession: 'sess-1' }), null)
+  // Local rows are read as before: the remote card is under a host-prefixed name no local pane has.
+  const [l] = main.fromPs([twin()], { cards: {}, summaries })
+  assert.equal(l.agents[0].summary, null)
+  assert.equal(l.agents[1].summary?.title, 'Local card')
+  // The job the poller queues: marked remote, no transcript to look for.
+  const job = main.remoteSummaryJob({ pane: 'runtime:env-caca|tab1:leaf1', hostId: 'runtime:env-caca', worktreeId: 'remote:x', prompt: 'p', lastAssistant: 'm', at: 1, key: 'k', orcaSession: null, agentType: 'claude' })
+  assert.deepEqual(job, { pane: 'runtime:env-caca|tab1:leaf1', transcript: '', worktreeId: 'remote:x', remote: { hostId: 'runtime:env-caca', prompt: 'p', lastAssistant: 'm', at: 1, key: 'k', orcaSession: null } })
+})
+
+test('a paired host\'s row opens when Orca\'s workspace.list lists it: exact host id and path, never this machine\'s or another host\'s', () => {
+  const listed = [
+    { id: 'ws-local-rep', path: '/Users/me/reputation', hostId: 'local' },
+    { id: 'ws-caca-rep', path: '/Users/me/reputation', hostId: 'runtime:env-caca' },
+    { id: 'ws-other-rep', path: '/Users/me/reputation', hostId: 'runtime:other' },
+    { id: 'ws-caca-mono', path: '/home/c/mono', hostId: 'runtime:env-caca' }
+  ]
+  assert.equal(main.remoteOpenId(listed, 'runtime:env-caca', '/Users/me/reputation'), 'ws-caca-rep')
+  assert.equal(main.remoteOpenId(listed, 'runtime:other', '/Users/me/reputation'), 'ws-other-rep')
+  assert.equal(main.remoteOpenId(listed, 'runtime:env-caca', '/Users/me/elsewhere'), null)
+  assert.equal(main.remoteOpenId(listed.filter((w) => w.hostId === 'local'), 'runtime:env-caca', '/Users/me/reputation'), null, 'a local workspace at the same path is not caca\'s')
+  assert.equal(main.remoteOpenId([...listed, { id: 'dup', path: '/Users/me/reputation', hostId: 'runtime:env-caca' }], 'runtime:env-caca', '/Users/me/reputation'), null, 'two candidates: none')
+  assert.equal(main.remoteOpenId([{ id: 'old', path: '/Users/me/reputation' }], 'runtime:env-caca', '/Users/me/reputation'), null, 'an Orca that lists no host ids opens nothing remote')
+  const [r] = main.remoteRowsOf(remoteOf([twin()]), [], [], noLineage, {}, {}, listed)
+  assert.equal(r.openId, 'ws-caca-rep')
+  assert.equal(main.remoteOpenTarget([r], r.id), 'ws-caca-rep')
+  assert.equal(main.remoteOpenTarget([r], 'identity:wt:rep'), null)
+  const [plain] = main.remoteRowsOf(remoteOf([twin()]), [], [], noLineage)
+  assert.equal('openId' in plain, false, 'no runtime rows: as before')
+  assert.equal(main.remoteOpenTarget([plain], plain.id), null)
+  assert.match(main.remoteRefusal([plain.id], [plain]) ?? '', /open from Orca's own sidebar/)
+})
+
+test('the snapshot reads workspace.list for remote rows only while a host has rows, and folder ids come from this machine\'s workspaces only', async () => {
+  const listed = [
+    { id: 'ws-local-folder', path: '/c/alpha', hostId: 'local' },
+    { id: 'ws-caca-folder', path: '/c/alpha', hostId: 'runtime:env-caca' },
+    { id: 'ws-caca-rep', path: '/Users/me/reputation', hostId: 'runtime:env-caca' }
+  ]
+  let calls = 0
+  const orca = { host: { call: async () => { calls++; return { workspaces: listed, truncated: false } } }, log: () => {} }
+  const folder: main.PsWorktree = { hostId: 'local', path: '/c/alpha', displayName: 'alpha', repo: 'alpha', agents: [] }
+  const [withHost, without] = await Promise.all([
+    main.snapshot(orca as never, async () => [twin(), folder], () => {}, false, () => remoteOf([twin()])),
+    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => null)
+  ])
+  assert.ok(withHost.rows.some((r) => r.id === 'ws-local-folder'), 'the local folder keeps its own id')
+  assert.ok(!withHost.rows.some((r) => r.id === 'ws-caca-folder'))
+  assert.equal(withHost.rows.find((r) => r.host)?.openId, 'ws-caca-rep')
+  assert.equal(calls, 1, 'no paired host and identity keys only: workspace.list is not read')
+  assert.ok(without.rows.every((r) => !r.openId))
+})
+
+test("Orca's provisional contract: an encoded runtime host id matches; a refused workspace.open says where it opens instead", async () => {
+  // hostId = 'runtime:' + encodeURIComponent(environmentId); compared decoded, as hosts.mjs hostIdOf names it.
+  const listed = [{ id: 'runtime:env%2Fcaca|wt-1', path: '/home/c/rep', hostId: 'runtime:env%2Fcaca' }, { id: 'x', path: '/home/c/rep', hostId: 'runtime:%E0%A4%A' }]
+  assert.equal(main.remoteOpenId(listed, 'runtime:env/caca', '/home/c/rep'), 'runtime:env%2Fcaca|wt-1')
+  assert.equal(main.listedHostId('runtime:%E0%A4%A'), 'runtime:%E0%A4%A', 'a malformed escape is compared as given')
+  assert.equal(main.isLocalWorkspace({ id: 'runtime:env%2Fcaca|wt-1', path: '/c/alpha', hostId: 'runtime:env%2Fcaca' }), false)
+  const rows = main.remoteRowsOf(remoteOf([twin()]), [], [], noLineage)
+  for (const [error, why] of [[Object.assign(new Error('Workspace not found'), { code: 'action_failed' }), 'action_failed'], [Object.assign(new Error('No window'), { code: 'unavailable' }), 'unavailable'], [new Error('boom at ws://10.0.0.5:1'), 'boom at <endpoint>']] as const)
+    assert.equal(main.remoteOpenFailed(rows, rows[0].id, error), `Orca could not open it here (${why}). Open it in Orca's sidebar, under caca.`)
+  // Option+N passes the refusal on (a local open that did not happen has no reason, as before).
+  const target = [{ key: 'agent:p', workspaceId: rows[0].id }]
+  assert.equal(await main.openNthChat(target, 1, { coordinator: async () => ({ ok: true }), chat: async () => ({ opened: false, reason: 'Orca could not open it here (unavailable). Open it in Orca\'s sidebar, under caca.' }) }), "Orca could not open it here (unavailable). Open it in Orca's sidebar, under caca.")
+  assert.equal(await main.openNthChat(target, 1, { coordinator: async () => ({ ok: true }), chat: async () => ({ opened: true }) }), undefined)
+})
+
+test('the workspace.list fallback (worktree ps failed) never shows a paired host\'s workspace as this machine\'s', async () => {
+  const workspaces = [{ id: 'x', kind: 'worktree', name: 'main', path: '/u/projects/shop', branch: 'refs/heads/main', hostId: 'local' }, { id: 'runtime:env-caca|wt', kind: 'worktree', name: 'main', path: '/u/projects/shop', branch: 'refs/heads/main', hostId: 'runtime:env-caca' }]
+  const orca = { host: { call: async () => ({ workspaces, truncated: false }) }, log: () => {} }
+  const answer = await main.snapshot(orca as never, () => Promise.reject(new Error('no cli')))
+  assert.deepEqual(answer.rows.map((r) => r.id), ['x'])
+})
+
+test('Paired hosts switch: off, no probe runs and the snapshot has no hosts or remote rows; turning it on starts polling and off stops it, without a restart', async () => {
+  const calls: string[][] = []
+  const savedRun = main.hostPolling.run, savedStart = main.hostPolling.startAfterMs, savedOn = main.hostPolling.on
+  const environments = { environments: [{ id: 'env-caca', name: 'caca', runtimeId: 'rt1' }] }
+  main.hostPolling.run = async (args) => { calls.push([...args]); return args[0] === 'environment' && args[1] === 'list' ? environments : null }
+  main.hostPolling.startAfterMs = 0
+  let switchOn = false
+  main.hostPolling.on = () => switchOn
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [], truncated: false } } }) })
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  try {
+    let snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    await wait(150)
+    assert.deepEqual(calls, [], 'off: no environment list, no --environment probe')
+    assert.equal('hosts' in snap, false)
+    assert.ok(snap.rows.every((r) => !r.host))
+    assert.equal(snap.features?.hosts, false)
+    switchOn = true
+    snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    assert.equal(snap.features?.hosts, true)
+    await wait(150)
+    assert.ok(calls.some((a) => a[0] === 'environment' && a[1] === 'list'), 'on: polling starts')
+    switchOn = false
+    await worker.request('sidebar.list')
+    const seen = calls.length
+    await wait(150)
+    assert.equal(calls.length, seen, 'off again: polling stops')
+    snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    assert.equal('hosts' in snap, false)
+  } finally {
+    await worker.deactivate()
+    main.hostPolling.run = savedRun; main.hostPolling.startAfterMs = savedStart; main.hostPolling.on = savedOn
+  }
+})
+
+test('Automations switch: off, nothing is read and the snapshot has none; on with Paired hosts off, this Mac only (no --environment); Run now and Turn off run Orca\'s command and re-read; a stale host is refused', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'orca-flow-automations-worker-'))
+  const calls: string[][] = []
+  const saved = { ...main.automationPolling }, savedHosts = { ...main.hostPolling }
+  const automations = [{ id: 'a1', name: 'Tidy downloads', prompt: 'p', agentId: 'claude', enabled: true, rrule: '0 9 * * *', nextRunAt: Date.now() + 3_600_000, runContext: { projectId: 'repo:z', path: '/nowhere' } }]
+  main.automationPolling.run = async (args) => {
+    calls.push([...args])
+    if (args[0] === 'automations' && args[1] === 'list') return { automations }
+    if (args[0] === 'automations' && args[1] === 'runs') return { runs: [{ automationId: 'a1', runNumber: 3, status: 'completed', trigger: 'scheduled', startedAt: Date.now() - 60_000, workspaceId: 'r::/w/tidy' }] }
+    if (args[0] === 'project' && args[1] === 'list') return { projects: [] }
+    return {}
+  }
+  main.automationPolling.startAfterMs = 0
+  main.automationPolling.file = join(dir, 'automations.json')
+  let on = false
+  main.automationPolling.on = () => on
+  main.hostPolling.on = () => false
+  const host = mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [{ id: 'ws-tidy', kind: 'folder', name: 'tidy', path: '/w/tidy', branch: null, hostId: 'local' }], truncated: false }, 'workspace.open': { opened: true } } })
+  const worker = await mountWorker(main, { host })
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  try {
+    let snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    await wait(100)
+    assert.deepEqual(calls, [], 'off: no automations read')
+    assert.equal('automations' in snap, false)
+    assert.equal(snap.features?.automations, false)
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'a1', action: 'run' }), { ok: false, reason: 'Automations is off (Orca Flow Settings → Features).' })
+    on = true
+    await worker.request('sidebar.list')
+    await wait(150)
+    assert.ok(calls.some((a) => a[0] === 'automations' && a[1] === 'list'), 'on: this Mac is read')
+    assert.ok(calls.every((a) => !(a as string[]).includes('--environment')), 'Paired hosts off: no --environment')
+    snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    assert.equal(snap.features?.automations, true)
+    assert.deepEqual(snap.automations?.map((a) => [a.key, a.host.name, a.owner, a.enabled]), [['a1', 'This Mac', null, true]])
+    calls.length = 0
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'a1', action: 'off' }), { ok: true, line: 'Tidy downloads on This Mac: turned off' })
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'a1', action: 'run' }), { ok: true, line: 'Tidy downloads on This Mac: started a run' })
+    await wait(50)
+    assert.deepEqual(calls.filter((a) => a[1] === 'edit' || a[1] === 'run'), [['automations', 'edit', 'a1', '--disabled'], ['automations', 'run', 'a1']])
+    assert.ok(calls.some((a) => a[1] === 'list'), 'the host is read again at once')
+    // Open last run: this Mac's workspace by the run's path.
+    assert.deepEqual(await worker.request('sidebar.openAutomationRun', { key: 'a1' }), { opened: true })
+    assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-tidy' })
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'nope', action: 'run' }), { ok: false, reason: 'That automation is not listed any more.' })
+  } finally {
+    await worker.deactivate()
+    Object.assign(main.automationPolling, saved); Object.assign(main.hostPolling, savedHosts)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Automations on a paired host that is not answering: its saved rows show stale and an action is refused before anything runs', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'orca-flow-automations-stale-'))
+  const file = join(dir, 'automations.json')
+  const item = { key: 'runtime:env-caca|c1', id: 'c1', host: { id: 'runtime:env-caca', name: 'caca' }, environmentId: 'env-caca', name: 'x batch', enabled: true, rrule: '0 9 * * *', timezone: null, agentId: 'claude', model: null, nextRunAt: null, lastRunAt: null, lastRun: null, lastRunKnown: true, runs: [], missedRunPolicy: null, missedRunGraceMinutes: null, projectId: null, path: '/home/c', runContext: {}, sourceContext: null }
+  writeFileSync(file, JSON.stringify({ version: 1, hosts: [{ id: 'runtime:env-caca', name: 'caca', environmentId: 'env-caca', seenAt: Date.now() - 12 * 60_000, projects: [], items: [item] }] }))
+  const calls: string[][] = []
+  const saved = { ...main.automationPolling }, savedHosts = { ...main.hostPolling }
+  main.automationPolling.run = async (args) => { calls.push([...args]); if (args.includes('--environment')) throw new Error('unreachable'); return args[1] === 'list' ? { automations: [] } : args[1] === 'runs' ? { runs: [] } : { projects: [] } }
+  main.automationPolling.startAfterMs = 0
+  main.automationPolling.file = file
+  main.automationPolling.on = () => true
+  main.hostPolling.on = () => true
+  main.hostPolling.startAfterMs = 0
+  main.hostPolling.run = async (args) => { if (args[0] === 'environment' && args[1] === 'list') return { environments: [{ id: 'env-caca', name: 'caca', runtimeId: 'rt1' }] }; throw new Error('connection refused') }
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [], truncated: false } } }) })
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  try {
+    await worker.request('sidebar.list')
+    await wait(200)
+    const snap = (await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot
+    const caca = snap.automations?.find((a) => a.key === 'runtime:env-caca|c1')
+    assert.ok(caca, 'the saved row is shown')
+    assert.equal(caca!.stale, true)
+    assert.equal(caca!.enabled, true, 'never shown as off because its host is away')
+    assert.deepEqual(await worker.request('sidebar.automationAction', { key: 'runtime:env-caca|c1', action: 'run' }), { ok: false, reason: 'caca is unavailable; try when it is back.' })
+    assert.ok(!calls.some((a) => a[1] === 'run' || a[1] === 'edit'), 'nothing ran')
+  } finally {
+    await worker.deactivate()
+    Object.assign(main.automationPolling, saved); Object.assign(main.hostPolling, savedHosts)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------- Sleep on a paired host's agent ----------
+
+const OTHER = { id: 'runtime:env-other', name: 'caca' } // the same display name as CACA: only the id tells them apart
+const sleepRows = (...extra: main.PsWorktree[]) => main.remoteRowsOf(remoteOf([{ ...twin(), path: '/home/c/rep' }, ...extra]), [], [], noLineage)
+const term = (handle: string, tabId: string, leafId: string) => ({ handle, tabId, leafId, worktreePath: '/home/c/rep' })
+/** A run that answers `terminal list` per environment and records every command. */
+const sleepRun = (lists: Record<string, any>, fail: { list?: boolean; close?: boolean; receipt?: any } = {}) => {
+  const calls: string[][] = []
+  const run = async (args: string[]) => {
+    calls.push(args)
+    if (args[1] === 'list') { if (fail.list) throw new Error('list boom'); return lists[args[args.indexOf('--environment') + 1]] ?? { terminals: [] } }
+    if (fail.close) throw new Error('close boom')
+    return fail.receipt ?? { handle: args[args.length - 1], closed: true }
+  }
+  return { run, calls, closes: () => calls.filter((c) => c[1] === 'close') }
+}
+const pane1 = 'runtime:env-caca|tab1:leaf1'
+
+test('Sleep on a paired host: closes exactly the one terminal, by environment id and handle', async () => {
+  const r = sleepRun({ 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1'), term('h2', 'tab1', 'leaf2')] } })
+  assert.deepEqual(await sleepRemote(r.run, sleepRows(), remoteOf([]).hosts, [pane1]), { closed: 1 })
+  assert.deepEqual(r.calls[0], ['terminal', 'list', '--environment', 'env-caca', '--worktree', 'path:/home/c/rep'])
+  assert.deepEqual(r.closes(), [['terminal', 'close', '--environment', 'env-caca', '--terminal', 'h1']])
+  assert.ok(r.calls.every((c) => c.includes('--environment')))
+  // The other pane of the same worktree: only that one.
+  const r2 = sleepRun({ 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1'), term('h2', 'tab1', 'leaf2')] } })
+  await sleepRemote(r2.run, sleepRows(), remoteOf([]).hosts, ['runtime:env-caca|tab1:leaf2'])
+  assert.deepEqual(r2.closes().map((c) => c[c.length - 1]), ['h2'])
+})
+
+test('Sleep on a paired host: the same tab:leaf on two hosts closes only the selected host\'s terminal', async () => {
+  const hosts = [...remoteOf([]).hosts, { ...remoteOf([]).hosts[0], id: OTHER.id, name: OTHER.name }]
+  const rows = main.remoteRowsOf({ hosts, worktrees: [
+    { host: { ...CACA, stale: false, seenAt: 1 }, worktrees: relabelWorktrees([{ ...twin(), path: '/home/c/rep' }], CACA) },
+    { host: { ...OTHER, stale: false, seenAt: 1 }, worktrees: relabelWorktrees([{ ...twin(), path: '/home/c/rep' }], OTHER) }
+  ] }, [], [], noLineage)
+  const r = sleepRun({ 'env-other': { terminals: [term('other-h1', 'tab1', 'leaf1')] }, 'env-caca': { terminals: [term('caca-h1', 'tab1', 'leaf1')] } })
+  assert.deepEqual(await sleepRemote(r.run, rows, hosts, ['runtime:env-other|tab1:leaf1']), { closed: 1 })
+  assert.deepEqual(r.calls.map((c) => c[c.indexOf('--environment') + 1]), ['env-other', 'env-other'])
+  assert.deepEqual(r.closes(), [['terminal', 'close', '--environment', 'env-other', '--terminal', 'other-h1']])
+})
+
+test('Sleep on a paired host: refused with no close when the agent, host or terminal list does not fit', async () => {
+  const one = { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1')] } }
+  const refused = async (rows: any, hosts: any, lists: any, pane = pane1) => { const r = sleepRun(lists); const out = await sleepRemote(r.run, rows, hosts, [pane]); assert.equal(out.closed, 0); assert.ok(out.reason); assert.deepEqual(r.closes(), []); return { out, r } }
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, one, 'runtime:env-caca|tab9:leaf9')).out.reason!, /gone/)
+  assert.match((await refused(sleepRows(), [], one)).out.reason!, /not listed/)
+  assert.match((await refused(sleepRows(), remoteOf([], true).hosts, one)).out.reason!, /not answering/)
+  assert.match((await refused(sleepRows(), [{ ...remoteOf([]).hosts[0], id: 'runtime:other' }], one)).out.reason!, /not listed/)
+  const asleepRows = main.remoteRowsOf(remoteOf([{ ...twin(), path: '/home/c/rep', liveTerminalCount: 0 }]), [], [], noLineage)
+  const a = await refused(asleepRows, remoteOf([]).hosts, one)
+  assert.match(a.out.reason!, /Already asleep/); assert.deepEqual(a.r.calls, [])
+  const noPath = sleepRows().map((r) => ({ ...r, path: null }))
+  assert.match((await refused(noPath, remoteOf([]).hosts, one)).out.reason!, /where that worktree/)
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, { 'env-caca': { terminals: [term('h2', 'tab1', 'leaf2')] } })).out.reason!, /Already asleep/)
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1'), term('h1b', 'tab1', 'leaf1')] } })).out.reason!, /one terminal/)
+  assert.match((await refused(sleepRows(), remoteOf([]).hosts, { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1')], truncated: true } })).out.reason!, /one terminal/)
+})
+
+test('Sleep on a paired host: a failing list, close or refused receipt is { closed: 0, reason }', async () => {
+  const hosts = remoteOf([]).hosts
+  const lists = { 'env-caca': { terminals: [term('h1', 'tab1', 'leaf1')] } }
+  const l = sleepRun(lists, { list: true }); const a = await sleepRemote(l.run, sleepRows(), hosts, [pane1])
+  assert.equal(a.closed, 0); assert.match(a.reason!, /list boom/); assert.deepEqual(l.closes(), [])
+  const c = sleepRun(lists, { close: true }); const b = await sleepRemote(c.run, sleepRows(), hosts, [pane1])
+  assert.equal(b.closed, 0); assert.match(b.reason!, /close boom/); assert.equal(c.closes().length, 1)
+  const u = sleepRun(lists, { receipt: { closed: false } }); assert.equal((await sleepRemote(u.run, sleepRows(), hosts, [pane1])).closed, 0)
+})
+
+test('Sleep on a paired host: a local pane, a row id, several panes or junk is refused before any command', async () => {
+  const hosts = remoteOf([]).hosts
+  for (const panes of [['tab1:leaf1'], ['remote:runtime:env-caca|repo1::/x'], [pane1, 'runtime:env-caca|tab1:leaf2'], [], 'x', null, [42], ['runtime:env-caca|tab1'], ['runtime:|tab1:leaf1']]) {
+    const r = sleepRun({})
+    const out = await sleepRemote(r.run, sleepRows(), hosts, panes)
+    assert.equal(out.closed, 0, JSON.stringify(panes)); assert.deepEqual(r.calls, [])
+  }
+})
+
+test('sidebar.sleepRemote on the worker refuses a pane it cannot find; closeSessions, setPriority and removeWorktree still refuse remote ids', async () => {
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [], truncated: false } } }) })
+  try {
+    const out = await worker.request('sidebar.sleepRemote', { pane: pane1 }) as { closed: number; reason?: string }
+    assert.equal(out.closed, 0); assert.ok(out.reason)
+    assert.equal(((await worker.request('sidebar.sleepRemote', { pane: 'tab1:leaf1' })) as { closed: number }).closed, 0)
+    const closed = await worker.request('sidebar.closeSessions', { panes: [pane1] }) as { closed: number; reason?: string }
+    assert.equal(closed.closed, 0); assert.match(closed.reason ?? '', /worktrees open from Orca's own sidebar/)
+  } finally { await worker.deactivate() }
 })

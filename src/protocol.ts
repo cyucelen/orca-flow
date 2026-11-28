@@ -138,6 +138,42 @@ export type WorkspaceRow = {
    * row of a bot chat that asks: such rows show in the Bots section, never as ordinary rows.
    */
   bot?: string | null
+  /**
+   * Set on a paired host's row (src/hosts.ts): which host it is on, and whether its data is older than
+   * STALE_AFTER_MS or the host is unavailable now. Absent: a row of this machine. Such a row's id is
+   * `remote:<host id>|<worktree id>`, never a plugin workspace id: nothing here opens, closes or removes it.
+   */
+  host?: { id: string; name: string; stale: boolean; /** When the host last answered (for "seen 12m ago" while it is stale). */ seenAt?: number | null }
+  /**
+   * A paired host's row that Orca's plugin `workspace.list` also lists (same host id, exact path): the
+   * plugin workspace id `workspace.open` takes. Absent: the row opens only from Orca's own sidebar.
+   */
+  openId?: string
+}
+
+/**
+ * One Orca host the user has: this machine (`local`) or a paired server (`runtime:<environment id>`),
+ * as src/hosts.ts last saw it. `checking`: not probed yet this session. `stale`: the data shown is
+ * older than STALE_AFTER_MS or the host is unavailable now. `reason` is safe to show (safeReason).
+ * `remoteWorkers`: its `orca status` lists REMOTE_WORKER_CAPABILITY (null when unknown).
+ */
+export type HostView = {
+  id: string
+  name: string
+  kind: 'local' | 'paired'
+  state: 'reachable' | 'unavailable' | 'checking'
+  stale: boolean
+  checkedAt: number | null
+  seenAt: number | null
+  version: string | null
+  reason: string | null
+  memory: { totalGB: number; availableGB: number; at: number | null } | null
+  agents: string[] | null
+  remoteWorkers: boolean | null
+  /** When the next check of it is due (paired hosts; null while unknown). */
+  nextCheckAt?: number | null
+  /** What its older Orca lacks that this Flow's workers use (HOST_LIMITS: keep-open, auto-release, direct mail); null when unknown. */
+  limits?: string[] | null
 }
 
 /** A chat of an Orca bot: its agent, and the workspace a click on it opens. */
@@ -293,7 +329,7 @@ export type Snapshot = {
   /** The user's Orca bots; absent or null until `orca bot list` (or a bot workspace) has told. */
   bots?: Bot[] | null
   /** Settings → Features: Goals (off by default), Linear and Analytics (stored as `tokenSpeed`). Linear and Analytics default to on; false hides the section and its entry points. */
-  features?: { goals?: boolean; linear: boolean; tokenSpeed: boolean }
+  features?: { goals?: boolean; linear: boolean; tokenSpeed: boolean; hosts?: boolean; automations?: boolean }
   /** "Reload skills" requests that have not expired, one per pane (skills/orca-flow/scripts/skill-reload.mjs). */
   skillReload?: SkillReloadEntry[]
   /**
@@ -304,7 +340,49 @@ export type Snapshot = {
   codexReload?: { ready: boolean; reason: string; /** The user's approval in Codex is what is missing. */ approval?: boolean }
   /** The same for Antigravity sessions: Orca Flow's hooks in ~/.gemini/config/hooks.json (src/antigravity-hooks.ts). */
   antigravityReload?: { ready: boolean; reason: string; approval?: boolean }
+  /** This machine first, then each paired host (src/hosts.ts); absent while no host is paired. */
+  hosts?: HostView[]
+  /** Settings → Features → Automations: the Orca automations of this Mac (and paired hosts, with Paired hosts on), as src/automations.ts last read them; absent while off. */
+  automations?: AutomationView[]
 }
+
+/** One run of an automation, as the pane shows it (newest first in AutomationView.runs). */
+export type AutomationRunView = { runNumber: number | null; status: string; trigger: string | null; at: number | null; error: string | null; workspaceId: string | null }
+
+/**
+ * One Orca automation on this Mac or a paired host (src/automations.ts), keyed `hostKey(host.id, id)`.
+ * `owner`/`ownerKey`: the coordinator that owns it (withOwners), null for You. `name` is the display
+ * name (a leading "<project>: " naming the owner's project dropped). `failed`: its newest run did not
+ * end well (failedRun; skipped_precheck is not a failure). `stale`: its host did not answer the last
+ * read, or is unavailable: the data is the last known (`seenAt`), never shown as off because of it.
+ */
+export type AutomationView = {
+  key: string
+  id: string
+  owner: string | null
+  ownerKey: string | null
+  host: { id: string; name: string }
+  name: string
+  agent: string | null
+  enabled: boolean
+  schedule: string
+  nextRunAt: number | null
+  path: string | null
+  missedRun: string
+  runs: AutomationRunView[]
+  failed: boolean
+  stale: boolean
+  seenAt: number | null
+  /**
+   * The runs of this automation that name their session's pane (`terminalPaneKey`), newest first, with the host's own
+   * pane key (never namespaced). A session on the SAME host with such a pane key is this automation's run, shown once
+   * under it (view.ts attachedRun). Absent or empty: no run is known by its session (legacy runs prove nothing).
+   */
+  panes?: AutomationPane[]
+}
+
+/** A run of an automation that named its session: the host's pane key, its number and status. */
+export type AutomationPane = { runNumber: number | null; status: string; paneKey: string }
 
 /**
  * Where one pane's skill reload stands: waiting (its next turn has not come), reading (it got the
@@ -651,6 +729,7 @@ declare module 'orca' {
     'sidebar.cockpit': { output: CockpitStats }
     /** Ends agent sessions by pane; the worker looks up their terminals at that moment. Transcripts stay resumable. */
     /** `reason`: why nothing was closed (`closed` 0), shown in place of a success. */
+    'sidebar.sleepRemote': { input: { pane: string }; output: { closed: number; reason?: string } }
     'sidebar.closeSessions': { input: { panes: string[] }; output: { closed: number; reason?: string } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean } }
@@ -678,7 +757,11 @@ declare module 'orca' {
      */
     'sidebar.update': { output: { started: boolean; message: string } }
     /** Shows a workspace in Orca and, given an agent's terminal, that agent's tab in it. */
-    'sidebar.open': { input: { workspaceId: string; terminal?: string }; output: { opened: boolean } }
+    'sidebar.open': { input: { workspaceId: string; terminal?: string }; output: { opened: boolean; reason?: string } }
+    /** An automation's Run now, Turn on or Turn off (Settings → Features → Automations); `line` or `reason` is shown in its card. */
+    'sidebar.automationAction': { input: { key: string; action: 'run' | 'on' | 'off' }; output: { ok: boolean; line?: string; reason?: string } }
+    /** Opens the workspace an automation's newest run ran in (this Mac's, or a paired host's that Orca lists here). */
+    'sidebar.openAutomationRun': { input: { key: string }; output: { opened: boolean; reason?: string } }
     /**
      * Re-reads which tab is in front in the focused workspace (no Orca event reports a tab switch);
      * the panel asks every few seconds while it is visible. A change is posted as sidebar.changed.

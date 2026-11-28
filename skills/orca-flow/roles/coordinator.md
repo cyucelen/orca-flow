@@ -97,7 +97,9 @@ guess. See "The project's words" in [SKILL.md](../SKILL.md).
      EOF
      ```
 3. **New workstream: start a lead.** Set the level, then (dispatch runs the capacity gate for a
-   new worktree of that project, and refuses with exit 2 when it does not fit):
+   new worktree of that project, and refuses with exit 2 when it does not fit). Only when the user
+   picks a paired host for it, add `--on <host>` with a `--repo` that host has: only a lead starts
+   there, never a worker, and you stay on this Mac (Paired hosts in SKILL.md):
 
    ```sh
    orca-flow dispatch --role lead --worktree new-top-level --repo id:<repoId> \
@@ -262,3 +264,9 @@ Orca tasks, messages and runs alone.
 Create a worktree only for a separate deliverable (its own branch or PR) or work that would
 conflict with one in progress, and only when `orca-flow capacity --repo <name>` says `ok`. Never one
 "to be safe": the worktree itself is cheap, but its setup run and dev servers are not.
+
+## Automations
+
+You own the Orca automations of your projects: see `orca-flow automations --coordinator <you>` and the
+Automations section of SKILL.md for the commands and the rule (remove/create only after the user's yes).
+When the last run of one of them failed, say so in your status.

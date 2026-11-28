@@ -77,6 +77,12 @@ remain untested. Flow has no Antigravity transcript summary or structured handov
   presets to start from. Each dispatch starts on the model for its task, says why, and refuses rather than
   silently using another. Leads and coordinators hand implementation to Orca workers, not to native
   subagents. [Details and limits](docs/model-routing.md)
+- **Paired hosts:** `orca-flow hosts` lists this machine and each Orca server paired with it
+  (reachable or not, Orca version, RAM, agents, worktrees), and `orca-flow dispatch --on <host>`
+  lets a coordinator (always on this Mac) start a lead on the host you choose, after checking that
+  host's reachability, agents and memory; the lead starts its own workers there. `--on` is for
+  leads only. Its reports come back to the coordinator that started it. Nothing moves to another
+  host unless you choose it. Opt-in: switch on Paired hosts in Settings → Features; it needs Orca host API 1.11 (stablyai/orca#51918). [What is supported](docs/remote-hosts.md)
 - **Issue, PR and age:** the title gets the row; on its right, the worktree's Linear issue when it
   has one, then its PR's number, colored the way Orca colors it (hover for the title, click to open
   the PR), the project and the age. The branch shows only as the color of the row's tree lines.
@@ -225,6 +231,18 @@ search. Edits you make record "you"; changes agents make show in the panel withi
 amber when only another agent would fit (not a new worktree with its dev servers), and red when
 nothing fits. Disk turns amber under 25 GB and red under 10 GB.
 
+**Automations** (off until Settings → Features → Automations is on). Under each coordinator, a clock with
+"3 on", "2 off" or "1 failed" (red), and a folded **Automations** line with a summary ("3 on · next x batch 09:00
+on caca"). Open, each Orca automation it owns (by project, else by folder; the rest sit under You) is a row like an
+agent's: an avatar in the coordinator's color with a clock badge, its agent, name, host and schedule, and its last
+and next run below; off ones are dimmed, and an off copy of one on another host folds into "+ 4 old copies on This
+Mac, all off". A click opens its card: what it does, its last three runs, Run now, Turn off or on, and Open last
+run. A failed run (anything but done, started or running, or an error; a precheck that skipped is not one) rings
+the avatar red and lands in Up next with Open run and Ask its coordinator. This Mac is read every 5 minutes (the
+Bots read's list is reused); paired hosts too while Paired hosts is on, through `--environment`. The last-known
+list of each host is kept in `~/.orca-flow/automations.json` (no prompts): a host that is away keeps its rows,
+dimmed, "seen 12 min ago". Changing a prompt or schedule, or removing one, goes through a coordinator.
+
 **Bots** (off until Settings → Features → Bots is on). Between Up next and Linear, one line per Orca bot (`orca bot list`): its avatar, name,
 what it is for, and on the right whether it waits on you, works, is paused, or when it runs next.
 A click opens its Home chat's workspace. Bots sit under the coordinator whose `coordinator.json`
@@ -323,7 +341,8 @@ Changes apply at once; there is no Save button. Close it with the × or Escape.
   ([Capacity](#capacity)).
 - **Features:** Bots (off by default; shows the Bots section, bot chats in Up next and the waiting
   count), Goals (off by default, enables the Goals section and the `orca-flow goal` commands),
-  Linear and Analytics (on by default; each shows its sidebar section). Display only:
+  Linear and Analytics (on by default; each shows its sidebar section), Paired hosts and Automations (off by
+  default; Automations shows each coordinator's Orca automations, and reads nothing new while off). Display only:
   Orca's bots, schedules and chats, your Linear credentials and the recorded usage and speed history
   are untouched. Turning Goals off preserves saved goals and disables goal reads and edits.
   While Bots is off Orca Flow does not read `orca bot list`; while Linear is off it reads
@@ -541,7 +560,8 @@ your Claude profile's `skills` folder, the hooks that run `stop-check.mjs`, `pro
 ## Develop
 
 ```sh
-scripts/dev.sh check   # types, tsc, plugin tests and orca-flow tests
+node scripts/build-frames.mjs   # regenerate the .js the panel and editors load (after editing any .ts they import)
+scripts/dev.sh check   # generated .js fresh, types, tsc, plugin tests, orca-flow tests and the cold-start check
 scripts/dev.sh load    # copy this folder to ~/.orca-flow/dev/flow and run it as local.flow (installed copy off; back on if it fails)
 scripts/dev.sh off     # unload local.flow and run the installed cyucelen.flow again
 scripts/dev.sh shot    # screenshot the panel to /tmp/orca-sidebar-shots
@@ -554,6 +574,7 @@ node scripts/goals-preview.mjs --selftest               # clicks through add, ti
 node scripts/goals-history-preview.mjs                  # the Completed goals tab and the sidebar over one fixture worker (/tab, /side, /both)
 node scripts/goals-history-preview.mjs --shots /tmp/orca-goals-history-shots   # the tab at 1000 and 600 px, light and dark, every state, and the sidebar header
 node scripts/goals-history-preview.mjs --selftest       # search, filters, no matches, empty, Reopen, Undo, live updates and the states in headless Chrome
+node scripts/cold-start-check.mjs --shots /tmp/orca-flow-cold-start   # the frames under a busy cold start, from fixture saved state (below)
 ```
 
 The settings preview bundles the real panel with a stubbed `orca` global: no plugin load, worker
@@ -571,9 +592,40 @@ and `off` swap between them, so `cyucelen.flow` stays installed and its skill li
 working. Orca ties a development plugin's approval to its exact files, so any edit drops it to pending:
 `load` therefore runs a copy, and edits here show in the sidebar only after the next `load`.
 `check` type-checks a temporary copy, so no `.orca/` is written here. `src/worker.ts` is the plugin's worker;
-`src/view.ts` renders the panel as HTML, which `src/panel/app.ts` draws and wires up. Orca
-transpiles TypeScript when it loads, so there is no build step. See Orca's
+`src/view.ts` renders the panel as HTML, which `src/panel/app.ts` draws and wires up. See Orca's
 [plugin authoring guide](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md).
+
+### Generated frame JavaScript
+
+You write TypeScript everywhere, and there are no dependencies to install. Orca runs the worker's TypeScript as it is.
+The panel (`src/panel/index.html`) and the two editors (`src/editor/index.html`, `src/editor/goals.html`) load plain
+JavaScript instead: `app.js`, `main.js` and `goals-main.js`, and the `.js` next to every `.ts` they import.
+`node scripts/build-frames.mjs` generates those files with Node's built-in type stripping (Node 22.13 or later). Each
+line keeps its line and column, so an error at `view.js:120:7` is at `view.ts:120:7`. The files are committed, because
+Orca installs the tagged tree as it is. Each one ends with a "Generated … Do not edit" line, and `.gitattributes` marks
+them as generated.
+
+Why: Orca transpiles every `.ts` that a panel or editor imports in a worker thread, under a 2000 ms timer on its main
+thread. During a cold boot or a relaunch the main thread is busy for longer than that, so even a one-line file times
+out. Orca then keeps the failure until it quits, and the panel stays black. Orca serves `.js` and `.mjs` without
+transpiling them. The worker is not affected, because Orca's plugin host loads it in its own process with no timer.
+
+What keeps the generated files right:
+
+- `scripts/dev.sh check` fails when a generated file is stale, missing, or no longer loaded. It also fails when any
+  HTML entry's import graph, static or dynamic, contains a file Orca would transpile. Both checks are in
+  `test/frames-js.test.mjs`.
+- tsc runs with `--erasableSyntaxOnly --verbatimModuleSyntax`. Stripping types is exact only for TypeScript that
+  needs no transformation, and with type-only imports marked as `type`.
+- `scripts/dev.sh load` regenerates the files in the copy it runs.
+- The release workflow runs `node scripts/build-frames.mjs --check` before it commits or tags anything, so a tag never
+  ships stale JavaScript.
+
+`node scripts/cold-start-check.mjs` reproduces a busy cold start outside Orca. The worker's own `snapshot()` reads
+saved coordinators, sessions and goals from a fixture HOME, once with the Orca CLI not ready and once with it ready.
+Every module Orca would transpile is answered with Orca's timeout error. Headless Chrome then loads each frame, which
+must draw that state with no error. The old `.ts` entry must fail as Orca did. If an entry module ever fails to load,
+the frame shows "Orca Flow could not load. Restart Orca to try again." instead of staying blank.
 
 ## Releasing
 

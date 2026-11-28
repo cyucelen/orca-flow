@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
 import type { GoalAction } from '../goals.ts'
@@ -297,9 +297,20 @@ document.addEventListener('click', (event) => {
     void orca.shell?.openExternal(url)
     return
   }
-  const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-cockpit]')
+  const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
   if (!el) return
   const d = el.dataset
+  // Automations: a row opens its card, the fold lines open and close, the card's buttons act, Open (last) run opens its workspace.
+  if (d.auto) { ui.automationOpen = ui.automationOpen === d.auto ? null : d.auto; draw(); return }
+  if (d.autoFold) { toggle(ui.unfolded, d.autoFold); draw(); return }
+  if (d.autoAct && d.key) { void automationAction(d.key, d.autoAct as 'run' | 'on' | 'off'); return }
+  if (d.autoLast) {
+    if (el.getAttribute('aria-disabled') === 'true') { goalToast('Orca did not say where its last run ran.'); return }
+    void orca.plugin.request('sidebar.openAutomationRun', { key: d.autoLast }).then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => {})
+    return
+  }
+  // The host chip (inside the top bar) opens the Hosts card, not the cockpit.
+  if ('hosts' in d) { ui.hostsOpen = !ui.hostsOpen; draw(); return }
   if (d.handover) {
     const target = `handover:${d.handover}`
     if (menuTarget === target) closeMenu()
@@ -326,7 +337,9 @@ document.addEventListener('click', (event) => {
   if (d.yes) { void runAction(d.yes); return }
   if ('cockpit' in d) toggleCockpit()
   if (d.open) {
+    // A paired host's workspace Orca could not open here comes back with where it opens instead.
     void orca.plugin.request('sidebar.open', d.terminal ? { workspaceId: d.open, terminal: d.terminal } : { workspaceId: d.open })
+      .then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => {})
     return
   }
   if (d.resume && d.workspace) { void resumeAsleep(d.workspace, d.resume); return }
@@ -347,6 +360,23 @@ document.addEventListener('click', (event) => {
   }
   draw()
 })
+
+/** Run now, Turn on or Turn off: the card shows the worker's line, or why it was refused, in place. */
+async function automationAction(key: string, action: 'run' | 'on' | 'off'): Promise<void> {
+  const target = `automation:${key}`
+  if (ui.status.get(target)?.tone === 'pending') return
+  ui.status.set(target, { text: action === 'run' ? 'Starting a run…' : action === 'on' ? 'Turning on…' : 'Turning off…', tone: 'pending' })
+  draw()
+  try {
+    const r = await orca.plugin.request('sidebar.automationAction', { key, action })
+    ui.status.set(target, r.ok ? { text: r.line ?? 'Done', tone: 'ok' } : { text: r.reason ?? 'Refused', tone: 'bad' })
+  } catch (e) {
+    ui.status.set(target, { text: (e as Error).message, tone: 'bad' })
+  }
+  draw()
+  // A success fades; a refusal stays until the next click.
+  if (ui.status.get(target)?.tone === 'ok') setTimeout(() => { if (ui.status.get(target)?.tone === 'ok') { ui.status.delete(target); draw() } }, 4000)
+}
 
 function loadStats(): void {
   ui.statsLoading = true
@@ -823,6 +853,12 @@ function showStatus(target: string): void {
 
 const LEVELS: [Priority, string][] = [['P0', 'now'], ['P1', 'today'], ['P2', 'soon'], ['P3', 'someday']]
 
+/** A paired host's agent: only Sleep (one terminal on that host), none while it has no live terminal. */
+function remoteAgentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
+  const target = `agent:${a.paneKey}`
+  return remoteSleepable(row) ? [{ label: 'Sleep', icon: 'moon', run: () => inline(target, 'Sleeping…', 'Asleep', () => orca.plugin.request('sidebar.sleepRemote', { pane: a.paneKey })) }] : []
+}
+
 function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
   const target = `agent:${a.paneKey}`
   // Clicking the row already opens it, so the menu holds only what a click can't do.
@@ -841,7 +877,7 @@ function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
   // conversation has no terminal to close: no Sleep that cannot work.
   if (!asleep(row)) items.push({ label: 'Sleep', icon: 'moon', run: () => inline(target, 'Sleeping…', 'Asleep', () => orca.plugin.request('sidebar.closeSessions', { panes: [a.paneKey] })) }, 'separator')
   // Hidden while any agent in the worktree is mid-turn: removing it would end that agent too.
-  if (canRemove(row)) items.push({ label: 'Remove worktree', icon: 'trash', danger: true, run: () => removeWorktree(row, target) })
+  if (canRemove(row) && !row.host) items.push({ label: 'Remove worktree', icon: 'trash', danger: true, run: () => removeWorktree(row, target) })
   return items
 }
 
@@ -1059,7 +1095,11 @@ document.addEventListener('contextmenu', (e) => {
   if (kind === 'linear') return openMenu(sendMenu(id), e.clientX, e.clientY, target)
   const row = snap.rows.find((r) => r.agents.some((a) => a.paneKey === id))
   const a = row?.agents.find((x) => x.paneKey === id)
-  if (row && a) openMenu(agentMenu(row, a), e.clientX, e.clientY, target)
+  // A paired host's agent can only be put to sleep from here (the worker refuses every other action on it).
+  if (row && a) {
+    const items = row.host ? remoteAgentMenu(row, a) : agentMenu(row, a)
+    if (items.length) openMenu(items, e.clientX, e.clientY, target)
+  }
 })
 /** The menu a button opens with a click (its key, as `menuTarget`), or null for anything else. */
 function openerOf(target: EventTarget | null): string | null {

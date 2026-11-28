@@ -84,7 +84,10 @@ below.
    `orca-flow dispatch --role worker --kind <simple|normal|hard> --worktree current
    --task-title "<outcome>" --spec-file -` (or `--type <id>` instead of `--kind`). It runs the
    capacity gate, starts the worker on the model the user picked for that type or kind in
-   Settings → Models, and prints the model and why. Workers running at
+   Settings → Models, and prints the model and why. A lead never starts work on another host: when the user wants work on a
+   paired host, ask your coordinator (`orca orchestration ask`) to start a workstream there
+   (Paired hosts in [SKILL.md](../SKILL.md)). If you yourself run on a paired host, your `current`, capacity and
+   workers are that host's, and you report to your coordinator as usual. Workers running at
    the same time must touch different files; otherwise send the second task to the first worker,
    or start it after the first reports. Two or more tasks at once go in a plan (Splitting work).
 7. **Confirm** who is on it, as [messages.md](../messages.md) says: the status line `**Working**`

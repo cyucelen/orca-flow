@@ -4,6 +4,15 @@
 //
 //   orca-flow queue [--json] [--all]         What needs the user, in order (scoped to your coordinator)
 //   orca-flow capacity [--repo <name>] [--json]   Does another agent or a new worktree fit in memory?
+//   orca-flow capacity --on <host> [--repo <name>] [--json]   The same verdict, on a paired host
+//   orca-flow hosts [--json]                  This machine and each paired host: reachable or not, Orca
+//                                             version, RAM, agents, remote workers, worktree count
+//   orca-flow automations [--coordinator <name>] [--host <host>] [--json]   The user's Orca automations, grouped by
+//                                             owning coordinator: host, on/off, schedule, last run, next run
+//   orca-flow automations run|on|off <name|id> [--host <host>]   Run now / turn on / turn off, on its own host
+//   orca-flow automations edit <name|id> [--host <host>] -- <orca automations edit flags>
+//   orca-flow automations remove <name|id> --user-said-yes | create --user-said-yes [--host <host>] -- <orca
+//       automations create flags>             Only after the user's yes; refused (exit 1) without the flag
 //   orca-flow set --worktree <sel> [...]      Write a workstream card (coordinator, at spawn)
 //   orca-flow get [--worktree <sel>]          Print a card (default: current worktree)
 //   orca-flow resume                          Coordinator, after waking: take back the runs it coordinated
@@ -37,13 +46,17 @@
 //   orca-flow dispatch --role worker|lead [routing flags] [worker-start flags: --worktree --task
 //       --task-title --spec --spec-file --keep-open --repo --name --base-branch --display-name
 //       --comment --setup --deps --parent --run --retry-of --retry-request] [--attempt n, only with
-//       --retry-of] [--arm baseline|variant --pair <id>] [--restart] [--dry-run] [--json]
+//       --retry-of] [--arm baseline|variant --pair <id>] [--on <host>] [--restart] [--dry-run] [--json]
 //                                             Capacity gate, route, then `orca orchestration worker-start`
 //                                             on the routed model. Exit 2: capacity said no; 3: no model;
 //                                             4: start outcome unknown. The same command asks Orca first:
 //                                             running, nothing starts; unknown, it replays the request,
 //                                             or with no request id refuses (exit 4) until --restart.
 //                                             --arm/--pair label one arm of a comparison (routes.jsonl)
+//                                             --on <host>: start a lead (--role lead only) there, by
+//                                             a coordinator for the user's choice; checked against its status, agents and memory;
+//                                             exit 3 for an unknown host or a failed check, 2 when its
+//                                             memory has no room or cannot be read
 //   orca-flow plan check|start|next|status <plan.json> [--worktree <sel>] [--run <id>] [--dry-run]
 //       [--restart <id>]                      A lead's parallel plan: checked file ownership and deps,
 //                                             one Orca task each, started in waves, each behind the memory check
@@ -682,6 +695,7 @@ export function skillsReloaded(args, { env = process.env, cwd = process.cwd(), h
 // ---------- route, dispatch, plan ----------
 
 const flow = await import('./dispatch.mjs')
+const { PROBE_TIMEOUT_MS } = await import('./hosts.mjs')
 const { discover } = await import(new URL('../../../src/model-discovery.ts', import.meta.url).href)
 
 /** The real machine: Orca's CLI, model discovery and the memory gate. Tests pass fakes instead. */
@@ -691,6 +705,8 @@ function liveDeps(args = {}) {
     cwd: process.cwd(),
     orcaBin: ORCA_BIN,
     orca: flow.orcaRunner(ORCA_BIN),
+    // Host checks (--on, hosts, capacity --on): each command bounded, so a slow host never holds a start.
+    probeOrca: flow.orcaRunner(ORCA_BIN, { timeoutMs: PROBE_TIMEOUT_MS }),
     // Codex lists models from the selected Codex account's home, as in Settings (src/worker.ts
     // discoverHere). Cached 10 minutes per home in models-cache.json; --refresh-models looks again.
     discover: flow.accountDiscovery(DIR, { orca: flow.orcaRunner(ORCA_BIN, { timeoutMs: 10_000 }), discover: (opts) => discover(flow.execCommand, { orcaBin: ORCA_BIN, ...opts }), refresh: !!args['refresh-models'] }),
@@ -703,9 +719,55 @@ function liveDeps(args = {}) {
 
 // ---------- main ----------
 
+/** Runs one of dispatch.mjs's commands on the real machine; a refusal or usage error sets the exit code. */
+async function runFlow(run, args) {
+  try {
+    process.exitCode = await run(args, liveDeps(args))
+  } catch (e) {
+    if (!(e instanceof flow.Refused || e instanceof flow.UsageError)) throw e
+    console.error(e.message)
+    process.exitCode = e instanceof flow.Refused ? e.code : 1
+  }
+}
+
+export const HOSTS_OFF = 'Paired hosts is off (Orca Flow Settings → Features); nothing started.'
+/** Settings → Features → Paired hosts: on only when config.json says features.hosts is exactly true (read like goalsEnabled). */
+function hostsEnabled(env = process.env) {
+  try {
+    return JSON.parse(readFileSync(join(env.ORCA_FLOW_DIR || join(homedir(), '.orca-flow'), 'config.json'), 'utf8'))?.features?.hosts === true
+  } catch {
+    return false
+  }
+}
+
+/** `orca-flow automations`: this Mac and (Paired hosts on) each paired host's automations, owned by coordinators. */
+async function automationsMain(args) {
+  const auto = await import('./automations.mjs')
+  const deps = {
+    orca: flow.orcaRunner(ORCA_BIN),
+    probeOrca: flow.orcaRunner(ORCA_BIN, { timeoutMs: PROBE_TIMEOUT_MS }),
+    out: (s) => console.log(s),
+    err: (s) => console.error(s),
+    now: () => new Date(),
+    hostsEnabled: hostsEnabled(),
+    coordinators: readCoordinators()
+  }
+  process.exitCode = await auto.automationsCommand(args, deps)
+}
+
 async function main() {
-  const args = parseArgs(process.argv.slice(2))
+  // After a bare `--`, everything belongs to `orca automations edit|create` and is not parsed here.
+  const argv = process.argv.slice(2)
+  const cut = argv.indexOf('--')
+  const args = parseArgs(cut === -1 ? argv : argv.slice(0, cut))
+  if (cut !== -1) args.passthrough = argv.slice(cut + 1)
   const [command] = args._
+  // Off: `hosts` and anything with --on refuse before a host is looked at. Local dispatch and capacity are unchanged.
+  if ((command === 'hosts' || ((command === 'dispatch' || command === 'capacity') && args.on !== undefined)) && !hostsEnabled()) {
+    console.error(HOSTS_OFF)
+    process.exitCode = 1
+    return
+  }
   switch (command) {
     case 'queue': {
       const q = await queue({ all: !!args.all })
@@ -713,10 +775,20 @@ async function main() {
       break
     }
     case 'capacity': {
+      if (args.on !== undefined) {
+        await runFlow(flow.capacityOnCommand, args)
+        break
+      }
       const c = await capacity(args)
       args.json ? console.log(JSON.stringify(c, null, 2)) : printCapacity(c)
       break
     }
+    case 'hosts':
+      await runFlow(flow.hostsCommand, args)
+      break
+    case 'automations':
+      await automationsMain(args)
+      break
     case 'set':
       console.log(JSON.stringify(setCard(args), null, 2))
       break
@@ -749,14 +821,7 @@ async function main() {
     case 'route':
     case 'dispatch':
     case 'plan': {
-      const run = { types: flow.typesCommand, route: flow.routeCommand, dispatch: flow.dispatchCommand, plan: flow.planCommand }[command]
-      try {
-        process.exitCode = await run(args, liveDeps(args))
-      } catch (e) {
-        if (!(e instanceof flow.Refused || e instanceof flow.UsageError)) throw e
-        console.error(e.message)
-        process.exitCode = e instanceof flow.Refused ? e.code : 1
-      }
+      await runFlow({ types: flow.typesCommand, route: flow.routeCommand, dispatch: flow.dispatchCommand, plan: flow.planCommand }[command], args)
       break
     }
     case 'sweep': {
@@ -771,7 +836,7 @@ async function main() {
       break
     }
     default:
-      console.log('usage: orca-flow <queue|capacity|set|get|goal|resume|summarize-run|bots|role|skills-reloaded|types|route|dispatch|plan|sweep> [options]  (see the header of scripts/orca-flow.mjs)')
+      console.log('usage: orca-flow <queue|capacity|hosts|automations|set|get|goal|resume|summarize-run|bots|role|skills-reloaded|types|route|dispatch|plan|sweep> [options]  (see the header of scripts/orca-flow.mjs)')
       process.exit(command ? 1 : 0)
   }
 }
