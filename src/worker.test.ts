@@ -2480,6 +2480,81 @@ test('Sleep on a paired host: a local pane, a row id, several panes or junk is r
   }
 })
 
+/** The worker over a fake paired host "caca": the host's own ps rows, which a terminal close removes. */
+async function sleepWorld(opts: { close?: 'ok' | 'fail'; probeEvery?: never } = {}) {
+  const saved = { ...main.hostPolling }
+  const panes = { lead: 'tabL:leafL', chat: 'tabC:leafC', other: 'tabO:leafO' }
+  const open = new Set(Object.values(panes))
+  const calls: string[][] = []
+  const agent = (paneKey: string, extra: object = {}) => ({ paneKey, state: 'done', agentType: 'claude', conversationName: paneKey, orcaSessionId: `s-${paneKey}`, ...extra })
+  const psRows = () => ({ worktrees: [{ hostId: 'local', worktreeId: 'repo1::/home/c/rep', identity: { key: 'wt:rep' }, path: '/home/c/rep', repo: 'rep', branch: 'refs/heads/main', displayName: 'rep', liveTerminalCount: open.size,
+    agents: [
+      ...(open.has(panes.lead) ? [agent(panes.lead, { parentPaneKey: 'peer:peerconv_1', conversationName: 'worker-task_1' })] : []),
+      ...(open.has(panes.chat) ? [agent(panes.chat)] : []),
+      ...(open.has(panes.other) ? [agent(panes.other)] : [])
+    ] }] })
+  main.hostPolling.on = () => true
+  main.hostPolling.startAfterMs = 0
+  main.hostPolling.run = async (args) => {
+    calls.push([...args])
+    const cmd = args[0] === 'status' ? 'status' : args.slice(0, 2).join(' ')
+    if (cmd === 'environment list') return { environments: [{ id: 'env-caca', name: 'caca', runtimeId: 'rt1' }] }
+    if (cmd === 'status') return { runtime: { reachable: true, connectionState: 'connected', appVersion: '1.4.232', capabilities: [] } }
+    if (cmd === 'worktree ps') return psRows()
+    if (cmd === 'agent installed') return { agents: [{ id: 'claude' }] }
+    if (cmd === 'diagnostics memory') return { host: { totalMemory: 8 * 1024 ** 3, availableMemory: 4 * 1024 ** 3 }, collectedAt: 1 }
+    if (cmd === 'terminal list') return { terminals: [...open].map((k) => ({ handle: `h-${k}`, tabId: k.split(':')[0], leafId: k.split(':')[1], worktreePath: '/home/c/rep' })) }
+    if (cmd === 'terminal close') {
+      if (opts.close === 'fail') throw new Error('close boom')
+      open.delete([...open].find((k) => `h-${k}` === args[args.length - 1])!)
+      return { closed: true }
+    }
+    throw new Error(`unexpected ${args.join(' ')}`)
+  }
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [], truncated: false } } }) })
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const paneKeys = async () => ((await worker.request('sidebar.list')) as import('./protocol.ts').Snapshot).rows.flatMap((r) => r.agents.map((a) => a.paneKey))
+  const ps = () => calls.filter((c) => c[0] === 'worktree' && c[1] === 'ps').length
+  const key = (p: string) => `runtime:env-caca|${p}`
+  const done = async () => { await worker.deactivate(); Object.assign(main.hostPolling, saved) }
+  return { worker, panes, key, paneKeys, ps, wait, calls, done }
+}
+
+for (const which of ['lead', 'chat'] as const) {
+  test(`Sleep on a paired host (${which}): the host is re-probed at once and the slept row leaves the next snapshot; its neighbor stays`, async () => {
+    const w = await sleepWorld()
+    try {
+      // Hosts listed, first probe done (the 60 s timer will not fire again during this test).
+      let keys: string[] = []
+      for (let i = 0; i < 60 && !keys.includes(w.key(w.panes.other)); i++) { await w.wait(50); keys = await w.paneKeys() }
+      assert.ok(keys.includes(w.key(w.panes[which])) && keys.includes(w.key(w.panes.other)), JSON.stringify(keys))
+      const probes = w.ps()
+      const out = await w.worker.request('sidebar.sleepRemote', { pane: w.key(w.panes[which]) }) as { closed: number }
+      assert.equal(out.closed, 1)
+      let after: string[] = keys
+      for (let i = 0; i < 40 && after.includes(w.key(w.panes[which])); i++) { await w.wait(50); after = await w.paneKeys() }
+      assert.ok(w.ps() > probes, 'the host was probed again')
+      assert.ok(!after.includes(w.key(w.panes[which])), 'the slept row is gone')
+      assert.ok(after.includes(w.key(w.panes.other)), 'the unrelated agent stays')
+    } finally { await w.done() }
+  })
+}
+
+test('Sleep on a paired host: a failed close starts no extra probe', async () => {
+  const w = await sleepWorld({ close: 'fail' })
+  try {
+    let keys: string[] = []
+    for (let i = 0; i < 60 && !keys.includes(w.key(w.panes.other)); i++) { await w.wait(50); keys = await w.paneKeys() }
+    await w.wait(100)
+    const probes = w.ps()
+    const out = await w.worker.request('sidebar.sleepRemote', { pane: w.key(w.panes.chat) }) as { closed: number; reason?: string }
+    assert.equal(out.closed, 0); assert.match(out.reason!, /close boom/)
+    await w.wait(300)
+    assert.equal(w.ps(), probes)
+    assert.ok((await w.paneKeys()).includes(w.key(w.panes.chat)))
+  } finally { await w.done() }
+})
+
 test('sidebar.sleepRemote on the worker refuses a pane it cannot find; closeSessions, setPriority and removeWorktree still refuse remote ids', async () => {
   const worker = await mountWorker(main, { host: mockHost({ results: { 'statusBar.update': {}, 'workspace.list': { workspaces: [], truncated: false } } }) })
   try {

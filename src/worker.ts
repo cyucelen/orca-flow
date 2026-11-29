@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { costsOf, decide, DEFAULT_CONFIG, diskFreeOf, envSamples, FALLBACK, typicalEnv, updateEnvCosts, type Pressure } from './capacity.ts'
-import { closeSessions, loadCockpit, removeWorktree, sleepRemote } from './cockpit.ts'
+import { closeSessions, loadCockpit, remotePane, removeWorktree, sleepRemote } from './cockpit.ts'
 import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, deleteFolder, isCoordinatorHome, loadLineage, orcaRunner, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, updateCoordinatorSessions, writeLinearMemory, writeLook, writeOwners, writeCoordinatorSessions, type CoordinatorInfo, type Lineage } from './coordinators.ts'
 import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
@@ -1527,7 +1527,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('sidebar.sleepRemote', async ({ pane }) => {
     const snap = await refresh()
     const result = await sleepRemote(hostPolling.run ?? run, snap.rows, snap.hosts ?? [], [pane])
-    if (result.closed) refreshSoon()
+    if (result.closed) {
+      refreshSoon()
+      // The rows come from the host's own Orca: ask for one prompt re-probe instead of waiting a minute.
+      const host = remotePane(pane)?.hostId
+      if (host) hostPoller?.probeSoon(host)
+    }
     return result
   })
   orca.panels.handle('sidebar.removeWorktree', async ({ workspaceId, force }) => {
