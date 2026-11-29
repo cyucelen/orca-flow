@@ -9,8 +9,11 @@
 //   AGENTS_EVERY_MS, its memory every MEMORY_EVERY_MS (a process sweep on the host: slow on purpose).
 //   Every command is bounded by `timeoutMs` (PROBE_TIMEOUT_MS). At most MAX_PROBES hosts are probed at
 //   once and a host is never probed twice at once. An unreachable host backs off: PROBE_EVERY_MS,
-//   doubling, at most BACKOFF_MAX_MS. Probes run on this file's own timer only: a sidebar refresh
-//   reads `view()` and never starts one.
+//   doubling, at most BACKOFF_MAX_MS. Probes run on this file's own timer; a sidebar refresh
+//   reads `view()` and never starts one. The one exception: an acknowledged Sleep of a host's agent asks
+//   for one prompt re-probe of that host (`probeSoon`), so the closed terminal leaves its rows now and
+//   not up to PROBE_EVERY_MS later; a probe already in flight read its rows before the close, so one
+//   more probe of that host follows it.
 // - The last good data of each host (rows, memory, agents, version, capabilities, seenAt) is kept,
 //   whatever a later probe says: an unavailable host shows its last rows, stale, with its reason;
 //   never "asleep", never empty. It goes to ~/.orca-flow/hosts.json (written atomically) with the
@@ -123,6 +126,8 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
   let envDue = 0
   let envLoading: Promise<void> | null = null
   const inFlight = new Map<string, Promise<void>>()
+  /** Hosts asked to be probed again right after the probe in flight (its rows predate the ask). */
+  const reprobe = new Set<string>()
   let timer: ReturnType<typeof setInterval> | null = null
   let stopped = false
   let lastWritten = ''
@@ -233,7 +238,7 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
     const due = visible().filter((e) => !inFlight.has(e.host.id) && e.due <= t).sort((a, b) => a.due - b.due)
     for (const e of due) {
       if (inFlight.size >= MAX_PROBES) break
-      const job = probe(e).catch((err: Error) => log(`probing ${e.host.name} failed: ${safeReason(err)}`)).finally(() => { inFlight.delete(e.host.id); pump() })
+      const job = probe(e).catch((err: Error) => log(`probing ${e.host.name} failed: ${safeReason(err)}`)).finally(() => { inFlight.delete(e.host.id); if (reprobe.delete(e.host.id) && !stopped) { const again = entries.get(e.host.id); if (again) again.due = 0 } pump() })
       inFlight.set(e.host.id, job)
     }
   }
@@ -264,6 +269,19 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
       while (envLoading || inFlight.size) await Promise.all([envLoading, ...inFlight.values()])
     },
     inFlight: () => [...inFlight.keys()],
+    /**
+     * Makes `hostId` due now (a terminal on it was just closed): probed at once when it fits, else first in
+     * line. A probe of it already in flight is followed by exactly one more. Unknown host, stopped poller or
+     * hosts not listed yet: nothing.
+     */
+    probeSoon(hostId: string): void {
+      if (stopped || !paired || !listed) return
+      const e = entries.get(hostId)
+      if (!e || !paired.includes(hostId)) return
+      if (inFlight.has(hostId)) { reprobe.add(hostId); return }
+      e.due = 0
+      pump()
+    },
     /** The paired hosts with how they stand (src/automations.ts reads the reachable ones); [] while none is paired. Never probes. */
     targets(): HostTarget[] {
       const t = now()

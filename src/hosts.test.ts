@@ -270,6 +270,66 @@ test('bounded: 5 paired hosts, one hanging: at most 2 probes in flight, the othe
   p.stop()
 })
 
+// ---------- probeSoon: an acknowledged Sleep asks for one prompt re-probe ----------
+
+test('probeSoon: probes that host before its 60 s due time; unknown host, stopped poller or unlisted hosts do nothing', async () => {
+  const orca = healthy()
+  let clock = 0
+  const p = createHostPoller({ run: orca.run, now: () => clock, timeoutMs: 400 })
+  p.probeSoon('runtime:env-caca') // hosts not listed yet
+  await sleep(10)
+  assert.equal(orca.probes().length, 0)
+  p.tick(); await p.idle()
+  assert.equal(orca.probes().length, 1)
+  clock = 5_000 // far from due
+  p.tick(); await p.idle()
+  assert.equal(orca.probes().length, 1)
+  p.probeSoon('runtime:nope'); await p.idle()
+  assert.equal(orca.probes().length, 1)
+  p.probeSoon('runtime:env-caca'); await p.idle()
+  assert.equal(orca.probes().length, 2)
+  p.stop()
+  p.probeSoon('runtime:env-caca'); await sleep(10)
+  assert.equal(orca.probes().length, 2)
+})
+
+test('probeSoon during a probe of that host: exactly one more probe after it settles, and its rows win', async () => {
+  let release: (v: unknown) => void = () => {}
+  let psCalls = 0
+  const orca = healthy({
+    'worktree ps': () => { psCalls++; if (psCalls === 1) return new Promise((r) => { release = r }).then(() => ps()); return { worktrees: [] } }
+  })
+  const p = createHostPoller({ run: orca.run, now: () => 0, timeoutMs: 2_000 })
+  p.tick()
+  await sleep(30)
+  assert.deepEqual(p.inFlight(), ['runtime:env-caca'])
+  p.probeSoon('runtime:env-caca'); p.probeSoon('runtime:env-caca')
+  assert.equal(orca.probes().length, 1)
+  release(null)
+  await sleep(30); await p.idle()
+  assert.equal(orca.probes().length, 2) // exactly one more, never two at once
+  assert.equal(orca.maxSameHost(), 1)
+  assert.deepEqual(p.view()!.worktrees, [])
+  p.tick(); await p.idle()
+  assert.equal(orca.probes().length, 2) // the request was spent
+  p.stop()
+})
+
+test('probeSoon never exceeds MAX_PROBES: a host waits for a free slot, then goes first', async () => {
+  let clock = 0
+  const envs = ['h1', 'h2', 'h3'].map((id) => ({ id, name: id }))
+  const orca = healthy({ 'environment list': () => ({ environments: envs }), status: () => new Promise((r) => setTimeout(() => r(status()), 20)) })
+  const p = createHostPoller({ run: orca.run, now: () => clock, timeoutMs: 2_000 })
+  p.tick(); await p.idle()
+  clock = 1_000
+  const before = orca.probes().length
+  p.probeSoon('runtime:h3'); p.probeSoon('runtime:h2'); p.probeSoon('runtime:h1')
+  await p.idle()
+  assert.equal(orca.probes().length - before, 3)
+  assert.ok(orca.max() <= 2, `max in flight ${orca.max()}`)
+  p.stop()
+})
+
 // ---------- remote turn summaries: when a paired host's turn ended ----------
 
 const agentRow = (agent: Record<string, unknown>): PsWorktree[] => [{ hostId: 'runtime:env-caca', worktreeId: 'runtime:env-caca|repo1::/Users/me/reputation', agents: [{ paneKey: 'runtime:env-caca|tab1:leaf1', orcaSessionId: 's1', agentType: 'claude', prompt: 'whats statuss', ...agent }] }]
