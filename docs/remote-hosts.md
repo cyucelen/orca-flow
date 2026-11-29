@@ -71,6 +71,8 @@ Checked read-only on 2026-11-28 with this machine on Orca 1.4.263 and caca on 1.
   one call per run and host) and joins its terminal handle to the host agent with that exact `address`;
   none or several such agents, a record for another run or dispatch, or a host whose Orca has no
   `--on` or gives no handle leaves the agent under You. A missed read keeps the last verified link.
+  A just-started host agent appears after the first ownership check that follows it (up to 30 s), so
+  it is never shown under You first; if that check fails it shows anyway after 30 s.
 - Orca lists no models for another host: the model and effort pass through unverified, and the
   agent runs on that host's own account.
 - The plugin API's `workspace.list` does not list a paired host's workspaces, so the sidebar

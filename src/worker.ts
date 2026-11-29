@@ -411,6 +411,42 @@ export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], 
   return rows.map((r, i) => ({ ...r, agents: assigned[i].agents.map((a, j) => ({ ...a, orcaSession: r.agents[j].orcaSession })) }))
 }
 
+/** How long a just-seen paired-host agent waits for an ownership read before it shows anyway. */
+export const REMOTE_HOLD_MS = 30_000
+/** Tests: a snapshot test that does not exercise the hold sets `ms` to 0. */
+export const remoteHold = { ms: REMOTE_HOLD_MS }
+
+/** Pure: the re-keyed panes of every agent on the paired hosts' rows. */
+export const remotePaneKeys = (remote: RemoteHosts | null): string[] =>
+  (remote?.worktrees ?? []).flatMap(({ worktrees }) => worktrees.flatMap((w) => (w.agents ?? []).map((a) => a.paneKey).filter((k): k is string => !!k)))
+
+/** Pure: some pane is not among those the last lineage read saw (a new one may be a freshly started worker). */
+export const hasUnseenPane = (panes: string[], known: ReadonlySet<string>): boolean => panes.some((p) => !known.has(p))
+
+/**
+ * Pure: the paired-host panes to keep out of the snapshot for now. An agent first seen at `firstSeen`
+ * is held until a lineage pass that started after that moment has completed (`lineageStartedAt`: when
+ * the last completed pass started, 0 before any), or `REMOTE_HOLD_MS` from first seen. An agent already
+ * visible (first seen before the last completed pass started) is never held again.
+ */
+export function heldRemotePanes(panes: string[], firstSeen: ReadonlyMap<string, number>, lineageStartedAt: number, now: number, holdMs = REMOTE_HOLD_MS): Set<string> {
+  const held = new Set<string>()
+  for (const p of panes) {
+    const at = firstSeen.get(p)
+    if (at !== undefined && lineageStartedAt <= at && now - at < holdMs) held.add(p)
+  }
+  return held
+}
+
+/** Pure: the rows without the held agents; a row whose agents are all held is left out, one with some shows the rest. */
+export function withoutHeld(rows: WorkspaceRow[], held: ReadonlySet<string>): WorkspaceRow[] {
+  if (!held.size) return rows
+  return rows.flatMap((r) => {
+    const agents = r.agents.filter((a) => !held.has(a.paneKey))
+    return agents.length === r.agents.length ? [r] : agents.length ? [{ ...r, agents }] : []
+  })
+}
+
 /**
  * Pure: a paired host's agent's card (summarizeRemote): only one written for that host from what its ps
  * said (`remote`), for the same Orca conversation. A local card never shows on a remote agent.
@@ -867,6 +903,10 @@ let lineage: Lineage = { dispatcherOf: new Map(), paneOf: new Map() }
 let splitEvidence: SplitEvidence | undefined
 let lineageAt = 0
 let lineageLoading = false
+/** When the last completed lineage pass started (0 before the first): what a paired-host agent's first sighting is compared with. */
+let lineageStartedAt = 0
+/** When each paired-host agent pane was first seen (heldRemotePanes); entries of panes that are gone are dropped. */
+const remoteFirstSeen = new Map<string, number>()
 
 /** Agent panes that existed when the lineage last loaded: a new one may be a freshly started worker. */
 let lineagePanes = new Set<string>()
@@ -888,9 +928,10 @@ export const hostPolling: { startAfterMs: number; run: HostRun | null; /** Tests
 export const automationPolling: { startAfterMs: number; run: HostRun | null; on: (() => boolean) | null; /** Tests: where the last-known data goes instead of ~/.orca-flow/automations.json. */ file: string | null; /** Tests: false reads this Mac's list itself instead of reusing the bots read's. */ reuseBotsList: boolean } = { startAfterMs: 12_000, run: null, on: null, file: null, reuseBotsList: true }
 
 function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string[], roots: ReturnType<typeof splitRoots>, includeRemote = false): void {
-  const unseen = panes.some((p) => !lineagePanes.has(p))
+  const unseen = hasUnseenPane(panes, lineagePanes)
   if (lineageLoading || Date.now() - lineageAt < (unseen ? 10_000 : 60_000)) return
   lineageLoading = true
+  const startedAt = Date.now()
   const seen = new Set(panes)
   const run = orcaRunner(ORCA_BIN)
   Promise.all([loadLineage(run, Date.now(), false, { includeRemote }), readSplitEvidence(run, roots).catch(() => undefined)])
@@ -899,6 +940,7 @@ function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string
       lineagePanes = seen
       lineage = next
       lineageAt = Date.now()
+      lineageStartedAt = startedAt
       onLoaded()
     })
     .catch((e: Error) => {
@@ -973,7 +1015,11 @@ export async function snapshot(
     const worktrees = await ps()
     const roots = splitRoots(worktrees, onDisk.map(c => c.dir))
     const paired = remote()
-    refreshLineage(orca, onLineage, allRows.flatMap(r => r.agents.map(a => a.paneKey)), roots, paired !== null)
+    const remotePanes = remotePaneKeys(paired)
+    const seenAt = Date.now()
+    for (const p of remotePanes) if (!remoteFirstSeen.has(p)) remoteFirstSeen.set(p, seenAt)
+    for (const p of [...remoteFirstSeen.keys()]) if (!remotePanes.includes(p)) remoteFirstSeen.delete(p)
+    refreshLineage(orca, onLineage, [...allRows.flatMap(r => r.agents.map(a => a.paneKey)), ...remotePanes], roots, paired !== null)
     // Folder workspaces (your coordinators live in them) have no identity key; ask the plugin API for their ids.
     // Only this machine's: an Orca that lists paired hosts' workspaces too may have the same path on one.
     // While a paired host has rows, the same list says which of them Orca can open here (remoteOpenIds).
@@ -1039,7 +1085,7 @@ export async function snapshot(
     // Off: no bots at all, so the section, bot chats in Up next, the counts and summaries see none (bot rows stay out of `rows`).
     const bots = botsOn ? botsOf(botRows, coordinators, botData, (line) => orca.log(line)) : undefined
     // Paired hosts' rows come after this machine's; everything above (owners, sessions, bots, capacity) saw local rows only.
-    const remoteRows = remoteRowsOf(paired, localPs, onDisk, lineage, owners, store.summaries, listed)
+    const remoteRows = withoutHeld(remoteRowsOf(paired, localPs, onDisk, lineage, owners, store.summaries, listed), heldRemotePanes(remotePanes, remoteFirstSeen, lineageStartedAt, Date.now(), remoteHold.ms))
     return {
       rows: remoteRows.length ? [...rows, ...remoteRows] : rows, source: 'cli', capacity: capacityOf(all, pressureLevel()), coordinators, ready: lineageAt > 0, ...(bots !== undefined ? { bots } : {}),
       ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {})

@@ -2129,6 +2129,7 @@ test('no paired host (no poller data, an empty or failing environment list): the
 })
 
 test('caca paired: its rows follow this machine\'s with host labels, the hosts list it, and local capacity ignores its agents', async () => {
+  main.remoteHold.ms = 0
   const orca = { host: { call: async () => ({ workspaces: [], truncated: false }) }, log: () => {} }
   const [local, paired, stale] = await Promise.all([
     main.snapshot(orca as never, async () => [twin()], () => {}, false, () => null),
@@ -2153,6 +2154,67 @@ test('caca paired: its rows follow this machine\'s with host labels, the hosts l
   // Focus follows this machine only: a caca row named like the focused workspace is not focused.
   const focused = main.withFocus(paired, { branch: 'refs/heads/main', displayName: 'reputation', terminals: [] })
   assert.ok(focused.rows.filter((r) => r.host).every((r) => !r.active))
+})
+
+// ---------- a just-started host agent is held until its owner is verified ----------
+
+const LEAD_KEY = `${CACA_HOST.id}|${LEAD_PANE}`
+const rowsHeld = (lineage: any, held: Set<string>, ps = cacaPs()) => main.withoutHeld(cacaRows(lineage, ps), held)
+const allAgents = (rows: ReturnType<typeof main.remoteRowsOf>) => rows.flatMap((r) => r.agents)
+
+test('a new caca lead is held out of the rows (never under You) until a lineage pass that started after it was seen completes', async () => {
+  const unlinked = await load(federation({ host: () => ({ workers: [] }) }))
+  const linked = await load(federation({ host: () => ({ workers: [hostRecord({ workerState: 'running' })] }) }))
+  const seen = new Map([[LEAD_KEY, 100]])
+  // The last completed pass started before it was first seen: held, not in any row.
+  const held = main.heldRemotePanes([LEAD_KEY], seen, 50, 110)
+  assert.ok(held.has(LEAD_KEY))
+  const first = rowsHeld(unlinked, held)
+  assert.ok(!allAgents(first).some((a) => a.paneKey === LEAD_KEY))
+  assert.ok(!allAgents(first).some((a) => a.paneKey === LEAD_KEY && a.coordinator === 'you'))
+  assert.equal(first.length, 1) // the lead's own workspace has only that agent: its row is left out
+  assert.equal(allAgents(first).length, 4) // the manual agents still show
+  // A pass that started after first seen has completed with the link: visible under its owner.
+  const after = main.heldRemotePanes([LEAD_KEY], seen, 120, 130)
+  assert.equal(after.size, 0)
+  assert.equal(leadOf(rowsHeld(linked, after)).coordinator, 'alpha')
+})
+
+test('a standalone chat on caca is held, then shows under You after the pass', async () => {
+  const unlinked = await load(federation({ host: () => ({ workers: [] }) }))
+  const seen = new Map([[LEAD_KEY, 100]])
+  assert.ok(main.heldRemotePanes([LEAD_KEY], seen, 50, 105).has(LEAD_KEY))
+  assert.equal(leadOf(rowsHeld(unlinked, main.heldRemotePanes([LEAD_KEY], seen, 101, 130))).coordinator, 'you')
+})
+
+test('the hold ends 30 s after first seen when the lineage never completes', async () => {
+  const unlinked = await load(federation({ host: () => ({ workers: [] }) }))
+  const seen = new Map([[LEAD_KEY, 100]])
+  assert.ok(main.heldRemotePanes([LEAD_KEY], seen, 0, 100 + 29_999).has(LEAD_KEY)) // cold start, still reading
+  const late = main.heldRemotePanes([LEAD_KEY], seen, 0, 100 + 30_000)
+  assert.equal(late.size, 0)
+  assert.equal(leadOf(rowsHeld(unlinked, late)).coordinator, 'you')
+})
+
+test('an agent visible before is never hidden when a new lineage pass starts, and a row with some held agents shows the rest', async () => {
+  const seen = new Map([[LEAD_KEY, 100], ['x', 200]])
+  // Pass 150 completed: the lead (seen at 100) stays visible whatever starts next; 'x' (seen 200) waits.
+  assert.deepEqual([...main.heldRemotePanes([LEAD_KEY, 'x'], seen, 150, 210)], ['x'])
+  assert.deepEqual([...main.heldRemotePanes([LEAD_KEY, 'x'], seen, 150, 5_000)], ['x'])
+  const lineage = await load(federation({ host: () => ({ workers: [] }) }))
+  const rows = rowsHeld(lineage, new Set([`${CACA_HOST.id}|${cacaPs()[1].agents![0].paneKey}`]))
+  assert.equal(allAgents(rows).length, 4)
+  assert.ok(rows.some((r) => r.agents.length === 3))
+})
+
+test('refreshLineage treats a new paired-host pane as unseen, and reads panes from the paired rows', () => {
+  const remote = remoteOf(cacaPs())
+  const panes = main.remotePaneKeys(remote)
+  assert.ok(panes.length > 0 && panes.every((p) => p.startsWith(`${CACA.id}|`)))
+  assert.equal(main.hasUnseenPane(panes, new Set(panes)), false)
+  assert.equal(main.hasUnseenPane(panes, new Set(panes.slice(1))), true)
+  assert.equal(main.hasUnseenPane(panes, new Set()), true)
+  assert.deepEqual(main.remotePaneKeys(null), [])
 })
 
 test('this machine as a host: reachable, its memory from the local capacity data', () => {
