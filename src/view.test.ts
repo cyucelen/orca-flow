@@ -60,7 +60,7 @@ test('Up next is pinned under the tree, so the tree never moves when an ask come
   const asking = render(snap, emptyUi())
   assert.match(asking.main, /^<div class="tree"><div class="label tlabel"><span>Coordinators<\/span><button class="icon lact" data-reload-skills="all"/, 'the scrolling part starts with the tree')
   noMatch(asking.main, /Up next|class="upnext"|data-brief=/, 'nothing from Up next above or inside it')
-  assert.match(asking.attention, /^<section class="upnext"><div class="label">Up next · 2<\/div>/)
+  assert.match(asking.attention, /^<section class="upnext"><div class="sechead"><button class="label lfold" data-ufold aria-expanded="true">.*?<span>Up next · 2<\/span>/)
   const html = readFileSync(new URL('./panel/index.html', import.meta.url).pathname, 'utf8')
   const at = (id: string) => html.indexOf(`id="${id}"`)
   assert.ok(at('main') > 0 && at('main') < at('attention') && at('attention') < at('bots') && at('bots') < at('linear'), 'the page: tree, then Up next, Bots, Linear')
@@ -1463,6 +1463,30 @@ test('a later ask comes after every ask that stops work, even from a working age
   const upnext = html.slice(html.indexOf('class="upnext"'))
   assert.ok(upnext.indexOf('Merge') < upnext.indexOf('Plan eval'), 'the P0 later ask still comes after the P1 blocking one')
   assert.match(upnext, /Up next · 4/)
+})
+
+test('Up next folds to its header like Bots and Linear: open by default, the count stays, empty stays hidden', () => {
+  const open = render(snap, emptyUi()).attention
+  assert.match(open, /data-ufold aria-expanded="true"/, 'open by default')
+  assert.match(open, /<span>Up next · 2<\/span>/)
+  assert.match(open, /class="group"/)
+  assert.match(open, /data-brief=/)
+
+  const folded = render(snap, { ...emptyUi(), upNextFolded: true }).attention
+  assert.match(folded, /data-ufold aria-expanded="false"/)
+  assert.match(folded, /<span>Up next · 2<\/span>/, 'the count stays while folded')
+  noMatch(folded, /data-brief=|class="group"|Jump to session/, 'folded shows only the header')
+
+  const none = { ...snap, rows: snap.rows.filter((r) => !r.agents.some((a) => a.summary?.needs.type === 'decision')) }
+  assert.equal(render(none, { ...emptyUi(), upNextFolded: true }).attention, '', 'nothing to do: no section, folded or not')
+})
+
+test("Up next's fold is kept in plugin storage like Bots': read back on open, written on a click, open without one", () => {
+  const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
+  assert.match(app, /orca\.storage\.get\(UP_NEXT_UI_KEY\)[\s\S]*?ui\.upNextFolded = \(stored as \{ folded\?: unknown \} \| null\)\?\.folded === true/, 'only a saved true folds it')
+  assert.match(app, /closest\('\[data-ufold\]'\)[\s\S]*?ui\.upNextFolded = !ui\.upNextFolded[\s\S]*?orca\.storage\.set\(UP_NEXT_UI_KEY, \{ folded: ui\.upNextFolded \}\)/)
+  assert.match(app, /attentionEl\.classList\.toggle\('folded', ui\.upNextFolded\)/)
+  assert.equal(emptyUi().upNextFolded, false)
 })
 
 test("a row's Linear label opens the issue, like its PR chip: in a row, a coordinator-folder row, never as a dead link", async () => {
