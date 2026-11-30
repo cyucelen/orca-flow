@@ -269,8 +269,11 @@ If Orca cannot reopen the conversation it starts a fresh lead with a summary of 
 the row says so. Leads abandoned more than 3 days ago are not offered. Which coordinator and run
 each lead belongs to is recorded while it is live, in `~/.orca-flow/leads.json`. A lead that was
 stopped or whose tab was closed is offered the same way ("This lead was stopped", "This lead's
-terminal was closed"), unless its task moved on: dispatched again, or completed or failed. Then its
-coordinator decides.
+terminal was closed"), unless its task moved on: retried under another agent, or completed or
+failed. Such a lead is never restored or relinked on its own; its row says how its task moved on and
+offers **Reattach**: one click brings it back on its own conversation as a new task in its
+coordinator's run, leaves the earlier task as it is, and tells the coordinator that two agents now
+hold that work, to decide with you which continues.
 
 **Leads that lost their coordinator link.** An Orca dispatch is bound to one terminal process. When
 a lead's process exits and its conversation runs again in a new terminal (`claude --resume`, Resume
@@ -279,7 +282,7 @@ by its provider conversation and, once it is idle, relinks it: it mails the lead
 its coordinator, and Orca binds a new dispatch to the terminal the lead runs in and types the new
 IDs into it. Until then its row says "Unlinked" and why: it relinks when idle, its coordinator is
 asleep (open it), its coordinator no longer holds its run (run `orca-flow resume` there), its task
-moved on (its coordinator decides), or the last relink failed (with Orca's error; it tries again
+moved on (Reattach, as above), or the last relink failed (with Orca's error; it tries again
 later, waiting longer each time). Resume on an Asleep lead row uses the same mail when its
 coordinator is open, so the lead comes back linked; otherwise it resumes without its link and says
 why.

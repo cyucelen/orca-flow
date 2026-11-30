@@ -321,7 +321,8 @@ were resumed in a new terminal:
 
 Once relinked, a message "Your coordinator link was restored" arrives with a new preamble: use its
 IDs from then on. Nothing else changes; still send no `worker_done` until the user says the work
-is done.
+is done. If it says the user reattached you because your earlier task moved on, carry on as it says:
+your coordinator decides with the user which of the two continues.
 
 ## Without a coordinator
 
