@@ -89,27 +89,27 @@ const lostFixture = { ...fixture, coordinators: [lostCoord('acme', acmeMain), lo
 const sleepy = (pane, title, resumeId) => row('folder:acme', agent(pane, 'claude', title, { live: false, state: 'done', terminal: null, coordinator: 'acme', dispatch: 'open', model: { source: 'seen', name: 'Opus 5.5' }, summary: { title, goal: '', since: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: 1 } }), { repo: 'acme', path: '/fixture/acme', folderOf: 'acme', branch: null, main: true, liveTerminals: 0, lastActivityAt: T - 3 * 60 * MIN, ...(resumeId ? { resumeId } : {}) })
 const under = (pane, lead, title) => row(`flow:${pane}`, agent(pane, 'codex', title, { coordinator: 'acme', leadPane: lead, parentPane: lead, dispatch: 'open', model: { source: 'seen', name: 'GPT-6.2-Astra' } }), { repo: 'acme', lastActivityAt: T - 4 * MIN })
 const asleepFixture = { ...lostFixture, rows: [...lostFixture.rows, sleepy('sleep-id', 'Sleeping lead with a saved id', 'provider-sleep-id'), under('w-id', 'sleep-id', 'Worker under the resumable lead'), sleepy('sleep-noid', 'Sleeping lead without an id'), under('w-noid', 'sleep-noid', 'Worker under the id-less lead')] }
-// ?umbrella=1: the Breitner case. A triage lead in the coordinator's folder asked for worktrees; the coordinator started three
-// build leads, linked under it (umbrellaPane): BOU-4354 and BOU-4286 with workers, BOU-4286's worker and BOU-4225 waiting on you.
+// ?umbrella=1: the Northwind case. A triage lead in the coordinator's folder asked for worktrees; the coordinator started three
+// build leads, linked under it (umbrellaPane): ACME-4354 and ACME-4286 with workers, ACME-4286's worker and ACME-4225 waiting on you.
 // Right-click a lead for Put under… / Remove from…; the fixture applies it (sidebar.umbrella below), so the tree moves as it would.
 const sum = (title, role, askText) => ({ title, about: '', glance: askText ?? '', goal: '', since: '', needs: askText ? { type: 'decision', ask: askText, options: [] } : { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role, updatedAt: 1 })
 const bm = { source: 'seen', name: 'Opus 5.5' }
 const mk = (pane, title, role, extra = {}) => agent(pane, 'claude', title, { coordinator: 'acme', dispatch: 'open', model: bm, summary: sum(title, role, extra.ask), ...(extra.state ? { state: extra.state } : {}), ...(extra.lead ? { leadPane: extra.lead, parentPane: extra.lead } : {}), ...(extra.umbrella ? { umbrellaPane: extra.umbrella } : {}) })
-const triage = mk('triage', 'Breitner print feedback triage', 'lead')
-const b4354 = mk('b4354', 'BOU-4354 Print margins on shift PDFs', 'lead', { umbrella: 'triage' })
-const b4286 = mk('b4286', 'BOU-4286 Rename the print legend', 'lead', { umbrella: 'triage' })
-const b4225 = mk('b4225', 'BOU-4225 Landscape export', 'lead', { umbrella: 'triage', state: 'waiting', ask: 'Ship the PDF fix before the export?' })
+const triage = mk('triage', 'Northwind print feedback triage', 'lead')
+const b4354 = mk('b4354', 'ACME-4354 Print margins on shift PDFs', 'lead', { umbrella: 'triage' })
+const b4286 = mk('b4286', 'ACME-4286 Rename the print legend', 'lead', { umbrella: 'triage' })
+const b4225 = mk('b4225', 'ACME-4225 Landscape export', 'lead', { umbrella: 'triage', state: 'waiting', ask: 'Ship the PDF fix before the export?' })
 const w4354 = mk('w4354', 'Check margins on A4 and Letter', 'worker', { lead: 'b4354' })
-const w4286 = mk('w4286', 'Which legend wording?', 'worker', { lead: 'b4286', state: 'waiting', ask: 'Use "Schicht" or "Dienst" in the legend?' })
+const w4286 = mk('w4286', 'Which legend wording?', 'worker', { lead: 'b4286', state: 'waiting', ask: 'Use "Shift" or "Duty" in the legend?' })
 const wrow = (id, a, extra = {}) => row(id, a, { repo: 'acme', path: '/fixture/acme-' + id, lastActivityAt: T - 4 * MIN, ...extra })
 const umbrellaCoord = lostCoord('acme', mk('acme-main', 'Acme coordination', 'coordinator'))
 const umbrellaFixture = { ...fixture, coordinators: [umbrellaCoord, { ...umbrellaCoord, key: 'orca-flow', name: 'orca-flow', workspaceId: 'folder:orca-flow', session: null, sessions: { version: 1, current: null, members: [] }, members: [] }], rows: [
   row('folder:acme', triage, { repo: 'acme', path: '/fixture/acme', folderOf: 'acme', branch: null, main: true, createdAt: 1, lastActivityAt: T - 6 * MIN }),
-  wrow('wt:4354', b4354, { branch: 'BOU-4354', createdAt: 2, pr: { number: 812, url: 'https://example.invalid/pull/812', state: 'open', checks: 'pending' }, linearIssue: 'BOU-4354' }),
-  { ...wrow('wt:4354', w4354, { branch: 'BOU-4354', createdAt: 2 }) },
-  wrow('wt:4286', b4286, { branch: 'BOU-4286', createdAt: 3, linearIssue: 'BOU-4286' }),
-  wrow('wt:4286', w4286, { branch: 'BOU-4286', createdAt: 3 }),
-  wrow('wt:4225', b4225, { branch: 'BOU-4225', createdAt: 4, linearIssue: 'BOU-4225' })
+  wrow('wt:4354', b4354, { branch: 'ACME-4354', createdAt: 2, pr: { number: 812, url: 'https://example.invalid/pull/812', state: 'open', checks: 'pending' }, linearIssue: 'ACME-4354' }),
+  { ...wrow('wt:4354', w4354, { branch: 'ACME-4354', createdAt: 2 }) },
+  wrow('wt:4286', b4286, { branch: 'ACME-4286', createdAt: 3, linearIssue: 'ACME-4286' }),
+  wrow('wt:4286', w4286, { branch: 'ACME-4286', createdAt: 3 }),
+  wrow('wt:4225', b4225, { branch: 'ACME-4225', createdAt: 4, linearIssue: 'ACME-4225' })
 ] }
 // ?unlinked=1: leads running again in a new terminal with no Orca dispatch (src/lost-leads.ts relink), one per
 // reason, through the real classification: relinks when idle, relinking, coordinator asleep, coordinator lost
@@ -151,6 +151,8 @@ if (new URLSearchParams(location.search).has('fold')) { const t = setInterval(()
 const fixture = new URLSearchParams(location.search).has('umbrella') ? ${JSON.stringify(umbrellaFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('unlinked') ? ${JSON.stringify(unlinkedFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
 // ?lost=asleep: their coordinators are asleep (no sender), so a lost lead cannot restore yet.
 if (new URLSearchParams(location.search).get('lost') === 'asleep') fixture.lostLeads = fixture.lostLeads.map((l) => ({ ...l, sender: null }));
+// ?lost=moved: the lead whose tab was closed (ctx_3e275e45d0e5) has a task someone else completed, so it offers Reattach, not Restore.
+if (new URLSearchParams(location.search).get('lost') === 'moved') fixture.lostLeads = fixture.lostLeads.map((l) => l.dispatchId === 'ctx_3e275e45d0e5' ? { ...l, movedOn: { why: 'settled', short: 'task completed', detail: 'its task was completed', status: 'completed' } } : l);
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
 const listeners = new Map();
 window.previewCalls = [];
