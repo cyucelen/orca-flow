@@ -40,11 +40,17 @@ free memory and continues it later in a new terminal):
    run when this terminal is unbound. Read its mail with `orca orchestration check`. For an explicit
    handover or manual split, follow the assigned run instructions first.
    After Orca or the Mac restarted, Orca closes your leads and marks them abandoned; `orca-flow
-   resume` still finds their run (it says how many were closed). Do not restart or re-dispatch them:
-   the user brings each back on its own conversation from the sidebar (it shows them asleep under
+   resume` still finds their run from your saved session terminals (coordinator.json), and takes it
+   back while it has open work: live or kept workers, or ready, blocked or dispatched tasks. It names
+   each interrupted lead and what to do. A lead closed by the restart: do not restart or re-dispatch
+   it; the user brings it back on its own conversation from the sidebar (it shows them asleep under
    you; a click restores one, Restore all restores every one), and the restored lead reports to you
-   as before under a new task and dispatch ID. Restore needs you to hold their run, so run `orca-flow
-   resume` first when the sidebar says you lost it.
+   as before under a new task and dispatch ID. Only a task that is `ready` with nothing running it
+   (its lead exited), or a lead whose conversation id was not recorded when the user would rather
+   start it again, is started from its task: `orca-flow dispatch --role lead --task <id>`, once
+   (the same command again starts nothing while it runs). When nothing qualifies, `resume` says why
+   for each run of yours. Restore needs you to hold their run, so run `orca-flow resume` first when
+   the sidebar says you lost it.
 2. `orca-flow queue`, `orca-flow capacity` and `orca orchestration task-list --ready` (tasks you
    queued). If there is room now, start the highest queued one with
    `orca-flow dispatch --role lead --task <id>` and its place flags.

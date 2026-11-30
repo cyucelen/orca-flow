@@ -266,7 +266,13 @@ and a Restore first checks that every lead it starts fits in memory; when they d
 starts none. A lead whose coordinator is asleep opens that coordinator first (click again to restore);
 one whose coordinator no longer holds its run asks you to run `orca-flow resume` in that coordinator.
 If Orca cannot reopen the conversation it starts a fresh lead with a summary of the earlier work, and
-the row says so. Leads abandoned more than 3 days ago are not offered. Which coordinator and run
+the row says so. A lead whose conversation id was never recorded (by the ledger or its transcript) says
+"Asleep · chat unknown" up front: Restore may start it fresh, and its tooltip names the command that
+starts it again from its task instead. Right after Orca starts, while its run and worker lists still
+answer late, empty or partially, a lead the sidebar showed before the restart stays under the same
+coordinator as "Checking…" (not restorable yet) until Orca lists its run, then it becomes a lost lead or,
+if Orca says it finished, goes; it is never shown twice. What the sidebar showed is saved in
+`~/.orca-flow/leads-shown.json` once Orca's lists have settled. Leads abandoned more than 3 days ago are not offered. Which coordinator and run
 each lead belongs to is recorded while it is live, in `~/.orca-flow/leads.json`. A lead that was
 stopped or whose tab was closed is offered the same way ("This lead was stopped", "This lead's
 terminal was closed"), unless its task moved on: retried under another agent, or completed or
@@ -312,7 +318,7 @@ Agents use the skill's script for what the panel knows:
 orca-flow queue              # what is waiting on you, ranked
 orca-flow capacity [--repo]  # does another agent or a new worktree fit in memory?
 orca-flow set / get          # a worktree's card: priority, goal, what it unblocks
-orca-flow resume             # a woken coordinator takes back the runs it was coordinating (also after a restart)
+orca-flow resume             # a woken coordinator takes back its run (also after a restart), or says why it cannot
 orca-flow sweep              # read-only: finished worktrees, interrupted leads, unclear cases
 orca-flow bots [--repo]      # a project's Orca bots, with the command that hands each one work
 orca-flow role lead|clear    # record (or clear) that you made this Claude session a lead
@@ -638,6 +644,7 @@ node scripts/goals-history-preview.mjs                  # the Completed goals ta
 node scripts/goals-history-preview.mjs --shots /tmp/orca-goals-history-shots   # the tab at 1000 and 600 px, light and dark, every state, and the sidebar header
 node scripts/goals-history-preview.mjs --selftest       # search, filters, no matches, empty, Reopen, Undo, live updates and the states in headless Chrome
 node scripts/cold-start-check.mjs --shots /tmp/orca-flow-cold-start   # the frames under a busy cold start, from fixture saved state (below)
+node scripts/restart-check.mjs                          # an Orca restart on a fixture HOME: leads stay visible while inventory settles (below)
 ```
 
 The settings preview bundles the real panel with a stubbed `orca` global: no plugin load, worker
@@ -689,6 +696,12 @@ saved coordinators, sessions and goals from a fixture HOME, once with the Orca C
 Every module Orca would transpile is answered with Orca's timeout error. Headless Chrome then loads each frame, which
 must draw that state with no error. The old `.ts` entry must fail as Orca did. If an entry module ever fails to load,
 the frame shows "Orca Flow could not load. Restart Orca to try again." instead of staying blank.
+
+`node scripts/restart-check.mjs` replays an Orca restart outside Orca (`scripts/dev.sh check` runs it through
+`test/restart-check.test.mjs`). A fixture HOME holds saved coordinators, the lead ledger, an umbrella link and a card
+with a pending decision; a fake Orca CLI answers as Orca does while it starts: ps failing, then empty lists, one run,
+every run, and a lead restored. At each step the worker's own `snapshot()` must keep every lead shown before under
+the same coordinator, never twice, and leave the saved files as they were until Orca's lists have settled.
 
 ## Releasing
 
