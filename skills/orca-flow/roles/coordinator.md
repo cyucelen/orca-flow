@@ -145,10 +145,14 @@ guess. See "The project's words" in [SKILL.md](../SKILL.md).
    needs no repo checkout and no dev environment, especially when the gate says `agents-only`.
    Start it with `orca-flow dispatch --role lead --worktree path:<your folder>` and no creation
    flags, with the same lead preamble. It shows as a child row under you in the sidebar. When it must change code, it asks
-   you for a worktree with `orca orchestration ask`. Then create one as above, start a new lead
+   you for a worktree with `orca orchestration ask`. Then create one as above and start a new lead
    there with the first lead's findings in its spec as a proposed plan (the new lead agrees on it
-   with the user before any worker starts), and reply to the first lead that the work moved; it
-   then sends `worker_done`.
+   with the user before any worker starts), adding `--umbrella <the asking lead>` (its dispatch id,
+   or the terminal handle its ask came from) and one line to the spec preamble:
+   `You are a build under the <asking lead's work> lead, your umbrella: send it your progress notes with orca-flow umbrella notify (roles/lead.md, Umbrella and builds).`
+   One new lead per branch it needs. Reply to the first lead with the new leads' names. It stays
+   open as their umbrella: it does not send `worker_done` because the work moved, it owns their
+   merge order and shared files, and it finishes when they are done or the user says so.
 4. **Confirm with a route line** (see [messages.md](../messages.md)): which lead is on it, where,
    at what level. The lead tells the user its plan in its own chat, so don't repeat it. When you
    have one more thing to say (a level you guessed), put the route line above a frame. End your
@@ -156,7 +160,9 @@ guess. See "The project's words" in [SKILL.md](../SKILL.md).
 
 A lead ends turns without reporting while it waits on its workers or the user; Orca may tell you
 it "stopped without reporting". That is normal for a lead: leave it. Along the way it may send you
-`status` notes (the PR opened, a blocker); those are not completion. It reports `worker_done` only
+`status` notes (the PR opened, a blocker); those are not completion. A build lead (one started
+with `--umbrella`) sends those to its umbrella instead; its worktree and capacity asks and its
+`worker_done` still come to you. It reports `worker_done` only
 when the user says the workstream is done or its PR is merged. Never describe a lead's spec as a
 finish checklist ("done when the PR is open"): describe the first deliverable, and leave finishing
 to the user.
@@ -189,8 +195,12 @@ been working a long time with no workers is doing the work itself. Remind it to 
 waiting for their yes on the plan: it starts workers after that.
 
 **A lead asks for a separate branch** (with `orca orchestration ask`): treat it as a new
-workstream (step 3), then `orca orchestration reply --id <message_id>` with the new lead's name.
-If the gate says no, reply that it is queued.
+workstream (step 3), with `--umbrella <the asking lead>` and the build line in the spec preamble as
+in "Work that changes no code", then `orca orchestration reply --id <message_id>` with the new
+lead's name. The asking lead becomes its umbrella and stays open. If the gate says no, reply that
+it is queued, and pass `--umbrella` when you start it later. When the user asks to put a lead under
+another one, or take it out: `orca-flow umbrella link <lead> --under <lead>` or `orca-flow
+umbrella unlink <lead>` (the sidebar's right-click menu does the same).
 
 **Look up only what routing needs:** which project, which worktree or lead, and capacity. Never
 investigate in your own chat: no `gh run view`, no reading logs or code, no reproducing a failure.

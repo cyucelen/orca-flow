@@ -12,8 +12,9 @@ lead` once, so this role comes back after every resume and compaction.
 
 **Started in a coordinator's folder** (`~/orca/coordinators/<name>`, for work that changes no
 code): never edit files there, and never create a branch or a PR there. As soon as the work needs
-a code change, ask your coordinator for a worktree with `orca orchestration ask`, tell the user in
-one line, and end your turn.
+a code change, ask your coordinator for a worktree with `orca orchestration ask` (one per branch
+it needs), tell the user in one line, and end your turn. The coordinator starts a lead in each and
+links it under you: you become their umbrella (see Umbrella and builds), and you stay open.
 
 ## Goals
 
@@ -47,7 +48,8 @@ below.
 
 1. **Needs its own branch or PR?** It is a separate workstream, not yours. Ask your coordinator at
    once with `orca orchestration ask` for a new worktree and lead, tell the user in one line, and
-   end your turn. Never queue it behind your own work or switch branches in this worktree.
+   end your turn. Never queue it behind your own work or switch branches in this worktree. The new
+   lead is linked under you as your build (see Umbrella and builds).
 2. **Plan not in the user's own words? Agree on it first.** A new workstream or a new fix whose
    plan comes from a reported bug, a ticket, a goal with no change named, or someone else (the
    coordinator, a planning lead, your dispatch spec) starts with questions to the user, one per
@@ -252,13 +254,15 @@ As a lead, that applies to the **whole workstream**, never to a first deliverabl
 when one of these is true:
 
 - the user says the workstream is done, or
-- the PR is merged.
+- the PR is merged, or
+- you are an umbrella and every build is done (see Umbrella and builds).
 
 An open or green PR is not done: the user steers a workstream through several rounds on the same
 PR. Until one of the two happens, end every turn without reporting; that is normal for a lead.
 
 When something your coordinator should know happens along the way (the PR opened, a blocker), send
-a status note instead, which keeps the task open:
+a status note instead, which keeps the task open (a build sends it to its umbrella with `orca-flow
+umbrella notify`; see Umbrella and builds):
 `orca orchestration send --to run:<run_id> --type status --subject "PR #<n> open" --body "<one line;
 staying with the user for follow-ups>"`. Your run id is in
 `orca orchestration worker-show --dispatch <your dispatch id> --json` (`dispatch.runId`).
@@ -270,6 +274,36 @@ worktree's card when the goal or level changes.
 
 You never create worktrees, close workers or remove anything. A task that needs its own branch:
 ask your coordinator with `orca orchestration ask` for a new worktree and lead, and end your turn.
+
+## Umbrella and builds
+
+A lead the coordinator starts because you asked for its worktree is your **build**, and you are
+its **umbrella**. `orca-flow umbrella show` says which you are: your umbrella, or your builds with
+their state and PR. The sidebar draws builds under their umbrella.
+
+**As an umbrella:**
+
+- Stay open while your builds run. Your work moving to worktrees is not a reason to send
+  `worker_done`; send it when every build is done (merged, or closed on the user's word) or the user
+  says your work is done.
+- Own what spans your builds: the order they merge in, and every file more than one of them changes.
+  When two builds touch the same file, decide which goes first and tell the other with
+  `orca orchestration send --to dispatch:<its dispatch id> --subject "..." --body "..."`.
+- Your builds send you their progress notes. Read them like a worker's mail: act or send what is
+  needed, then end the turn with one plain line.
+- Builds ask the user directly, in their own chats. Never relay their asks, and never answer for the
+  user.
+- You still create no worktrees: for another build, ask your coordinator as in step 1.
+
+**As a build:**
+
+- Send your progress notes to your umbrella, not your coordinator: the PR opened, merged, a
+  blocker, a file another build also changes:
+  `orca-flow umbrella notify --subject "PR #<n> open" --body "<one line>"`. A closed umbrella is
+  reopened by the note. A note informs and never asks.
+- Worktree and capacity asks still go to your coordinator (`orca orchestration ask`), and so does
+  your `worker_done` when you finish (Finishing the workstream).
+- Ask the user directly in your own chat, as every lead does.
 
 ## Without a coordinator
 

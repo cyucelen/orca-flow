@@ -331,6 +331,32 @@ lives in `~/.orca-flow/roles.json`, keyed by the Claude session id. The SessionS
 the lead instructions back on every resume and compaction, and the sidebar shows it as a lead.
 Claude only: Codex and Antigravity have no such hook here.
 
+### Umbrella leads
+
+A lead that needs several branches (a triage in the coordinator's folder that turns into three
+fixes, say) asks its coordinator for worktrees. The coordinator starts a lead in each, as always,
+and links each one under the lead that asked (`orca-flow dispatch --role lead ... --umbrella <asking
+lead>`): the asking lead becomes their **umbrella**, the new ones its **builds**. The sidebar draws
+builds under their umbrella; you can also link a lead under another one, or unlink it, from its
+right-click menu.
+
+- The umbrella stays open while its builds run, owns their merge order and the files more than one
+  of them changes, and finishes when they are done or you say so.
+- A build sends its progress notes (PR opened, merged, blocked, a file another build also changes)
+  to its umbrella; worktree and capacity asks and its final report still go to the coordinator. It
+  asks you its questions in its own chat, like every lead.
+- The coordinator still creates every worktree and owns capacity.
+
+```sh
+orca-flow umbrella show                              # your umbrella, or your builds with their state and PR
+orca-flow umbrella notify --subject "PR #12 open" --body "..."   # a build's note to its umbrella
+orca-flow umbrella link <lead> --under <lead>        # link by hand; `unlink <lead>` undoes it
+```
+
+A lead is named by its dispatch id, task id, terminal handle or `current`. Links live in
+`~/.orca-flow/umbrellas.json` and follow a lead through Orca restarts and Restore; a link whose
+umbrella is gone shows the build under its coordinator again.
+
 ## Settings
 
 The gear at the top of the panel opens Settings, laid out like macOS System Settings: a page
@@ -514,6 +540,7 @@ before publication; an old session's card is not shown as a new Codex conversati
 - `~/.orca-flow/config.json`: your settings, if you change any (see [Settings](#settings)).
 - `~/.orca-flow/format-misses.jsonl`: one line per message that missed the message frame.
 - `~/.orca-flow/leads.json`: each live lead's coordinator, run, task and title, kept 30 days, so a lead Orca closes in a restart can be placed and restored.
+- `~/.orca-flow/umbrellas.json`: which lead is linked under which [umbrella lead](#umbrella-leads), by dispatch id and Orca session; a link not seen with both leads open for 30 days is dropped.
 - `~/.orca-flow/goals/`: one JSON file per goal (`<id>.json`), written by you in the panel and by agents with `orca-flow goal`.
 - `~/.orca-flow/sweep/<coordinator>.json`: when a cleanup batch was offered, and the worktrees you kept (at which HEAD).
 - `~/orca/coordinators/<name>/`: one folder per coordinator, with its `coordinator.json`.

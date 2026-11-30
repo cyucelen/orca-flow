@@ -46,7 +46,8 @@
 //   orca-flow dispatch --role worker|lead [routing flags] [worker-start flags: --worktree --task
 //       --task-title --spec --spec-file --keep-open --repo --name --base-branch --display-name
 //       --comment --setup --deps --parent --run --retry-of --retry-request] [--attempt n, only with
-//       --retry-of] [--arm baseline|variant --pair <id>] [--on <host>] [--restart] [--dry-run] [--json]
+//       --retry-of] [--arm baseline|variant --pair <id>] [--on <host>] [--umbrella <lead>, leads only]
+//       [--restart] [--dry-run] [--json]
 //                                             Capacity gate, route, then `orca orchestration worker-start`
 //                                             on the routed model. Exit 2: capacity said no; 3: no model;
 //                                             4: start outcome unknown. The same command asks Orca first:
@@ -57,6 +58,14 @@
 //                                             a coordinator for the user's choice; checked against its status, agents and memory;
 //                                             exit 3 for an unknown host or a failed check, 2 when its
 //                                             memory has no room or cannot be read
+//                                             --umbrella: the lead that asked for this lead's worktree;
+//                                             the new lead is linked under it once the start is confirmed
+//   orca-flow umbrella link <lead> --under <lead> | unlink <lead> | show [<lead>] [--json]
+//       | notify --subject "<text>" --body "<text>"
+//                                             Leads linked under another lead (its umbrella). A lead is
+//                                             its dispatch id, task id, terminal handle, pane:<key>,
+//                                             session:<id> or current. notify: a build lead's progress
+//                                             note to its umbrella's dispatch (umbrella.mjs)
 //   orca-flow plan check|start|next|status <plan.json> [--worktree <sel>] [--run <id>] [--dry-run]
 //       [--restart <id>]                      A lead's parallel plan: checked file ownership and deps,
 //                                             one Orca task each, started in waves, each behind the memory check
@@ -76,8 +85,9 @@
 // limits and `routing` (Settings → Models), roles.json for leads the user named (roles.mjs),
 // goals/<id>.json (goals.mjs, one file per goal), routes.jsonl (one line per routed start), plans/<slug>-<path hash>.json (plan state),
 // pending-starts.json (dispatches whose outcome is unknown), models-cache.json, sweep/<coordinator>.json
-// (when a sweep batch was offered, what the user kept, which leads were resumed). The Orca plugin reads
-// them too. No dependencies.
+// (when a sweep batch was offered, what the user kept, which leads were resumed), umbrellas.json (leads
+// linked under an umbrella lead, src/umbrella.ts; read with the sidebar's leads.json). The Orca plugin
+// reads them too. No dependencies.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, appendFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -715,6 +725,7 @@ export function skillsReloaded(args, { env = process.env, cwd = process.cwd(), h
 
 const flow = await import('./dispatch.mjs')
 const { PROBE_TIMEOUT_MS } = await import('./hosts.mjs')
+const umbrellas = await import('./umbrella.mjs')
 const { discover } = await import(new URL('../../../src/model-discovery.ts', import.meta.url).href)
 
 /** The real machine: Orca's CLI, model discovery and the memory gate. Tests pass fakes instead. */
@@ -730,6 +741,16 @@ function liveDeps(args = {}) {
     // discoverHere). Cached 10 minutes per home in models-cache.json; --refresh-models looks again.
     discover: flow.accountDiscovery(DIR, { orca: flow.orcaRunner(ORCA_BIN, { timeoutMs: 10_000 }), discover: (opts) => discover(flow.execCommand, { orcaBin: ORCA_BIN, ...opts }), refresh: !!args['refresh-models'] }),
     capacity,
+    // Who is who for --umbrella and `umbrella`: Orca's lineage (pane → dispatch) and the worktree rows.
+    lineage: async () => {
+      const { loadLineage, orcaRunner } = await import(new URL('../../../src/coordinators.ts', import.meta.url).href)
+      return loadLineage(orcaRunner(ORCA_BIN), Date.now(), true)
+    },
+    rows: async () => {
+      const { fromPs, readStore } = await import(new URL('../../../src/worker.ts', import.meta.url).href)
+      return fromPs(orca(['worktree', 'ps']).worktrees ?? [], readStore(DIR))
+    },
+    env: process.env,
     readStdin: () => readFileSync(0, 'utf8'),
     out: (s) => console.log(s),
     now: () => new Date()
@@ -836,6 +857,15 @@ async function main() {
       console.log(args.json ? JSON.stringify(b, null, 2) : formatBots(b))
       break
     }
+    case 'umbrella':
+      try {
+        process.exitCode = await umbrellas.umbrellaCommand(args, liveDeps(args))
+      } catch (e) {
+        if (!(e instanceof umbrellas.UmbrellaUsage)) throw e
+        console.error(e.message)
+        process.exitCode = 1
+      }
+      break
     case 'types':
     case 'route':
     case 'dispatch':
@@ -855,7 +885,7 @@ async function main() {
       break
     }
     default:
-      console.log('usage: orca-flow <queue|capacity|hosts|automations|set|get|goal|resume|summarize-run|bots|role|skills-reloaded|types|route|dispatch|plan|sweep> [options]  (see the header of scripts/orca-flow.mjs)')
+      console.log('usage: orca-flow <queue|capacity|hosts|automations|set|get|goal|resume|summarize-run|bots|role|skills-reloaded|types|route|dispatch|plan|sweep|umbrella> [options]  (see the header of scripts/orca-flow.mjs)')
       process.exit(command ? 1 : 0)
   }
 }

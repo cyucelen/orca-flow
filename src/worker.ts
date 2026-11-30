@@ -38,7 +38,8 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
-import { findLostLeads, markRestored, ownRestored, placeAll, readLeads, readRecoveredLeads, rememberLeads, restoreFits, restoreLead, writeLeads, type FoundLead } from './lost-leads.ts'
+import { findLostLeads, markRestored, ownRestored, placeAll, readLeads, readRecoveredLeads, rememberLeads, restoreFits, restoreLead, writeLeads, type FoundLead, type LeadLedger } from './lost-leads.ts'
+import { liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
 import { readFootprint, readProcs, startedGroups } from './started.ts'
@@ -1068,6 +1069,22 @@ export function botsOf(botRows: WorkspaceRow[], coordinators: Coordinator[], dat
   return bots
 }
 
+/**
+ * Rows whose agents carry the pane of their live umbrella. With the lineage loaded (`loaded`), the
+ * links first roll forward to each lead's current dispatch and session, and stale ones go (written
+ * only on change); before that the store is only read.
+ */
+export function umbrellaRows(rows: WorkspaceRow[], dispatchIdOf: Map<string, string> | undefined, ledger: LeadLedger, loaded: boolean, path = UMBRELLAS_FILE, log: (line: string) => void = () => {}): WorkspaceRow[] {
+  let store: Umbrellas
+  try {
+    store = loaded ? updateUmbrellas(path, (s) => refreshUmbrellas(s, liveLeadsOf(rows, dispatchIdOf), ledger)) : readUmbrellas(path)
+  } catch (e) {
+    log(`saving umbrella links failed: ${(e as Error).message}`)
+    store = readUmbrellas(path)
+  }
+  return withUmbrellas(rows, store, dispatchIdOf, ledger)
+}
+
 export async function snapshot(
   orca: OrcaWorkerApi,
   ps: () => Promise<PsWorktree[]> = runPs,
@@ -1110,14 +1127,16 @@ export async function snapshot(
     const store = readStore()
     const localPs = fromPs(worktrees, store, idByPath, quietPane, openedBy)
     const routed = withRoutes(assignCoordinators(localPs, onDisk, lineage, owners), lineage.dispatchIdOf, readRoutes())
-    const all = withModels(routed, lineage.dispatchIdOf, readRouteChoices(), (a) => a.paneKey ? seenModel(findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType })) : null)
+    const modeled = withModels(routed, lineage.dispatchIdOf, readRouteChoices(), (a) => a.paneKey ? seenModel(findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType })) : null)
     // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
-    const remembered = rememberOwners(all, owners)
+    const remembered = rememberOwners(modeled, owners)
     if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
     // Record every live lead's coordinator and run, so a lead Orca abandons in a restart is placed and restored (src/lost-leads.ts).
     const ledger = readLeads()
-    const leads = lineageAt > 0 ? rememberLeads(all, lineage, ledger) : null
+    const leads = lineageAt > 0 ? rememberLeads(modeled, lineage, ledger) : null
     if (leads) try { writeLeads(leads) } catch (e) { orca.log(`saving leads failed: ${(e as Error).message}`) }
+    // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
+    const all = umbrellaRows(modeled, lineage.dispatchIdOf, leads ?? ledger, lineageAt > 0, UMBRELLAS_FILE, (line) => orca.log(line))
     const lostLeads = lostLeadsOf(lostFound, { ledger: leads ?? ledger, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, restoredHere)
     allRows = all
     for (let i = 0; i < onDisk.length; i++) {

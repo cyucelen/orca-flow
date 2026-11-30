@@ -54,6 +54,11 @@ export type AgentInfo = {
   leadPane: string | null
   /** Orca's record of the pane that started this agent (`parentPaneKey` in `orca worktree ps`). */
   parentPane: string | null
+  /**
+   * The pane of the live lead this lead is linked under (its umbrella, src/umbrella.ts); absent when
+   * it has none, or its umbrella is not open.
+   */
+  umbrellaPane?: string | null
   /** Orca's id for its conversation (`orcaSessionId`), kept when the agent is resumed in a new terminal; null when Orca has none. */
   orcaSession: string | null
   /**

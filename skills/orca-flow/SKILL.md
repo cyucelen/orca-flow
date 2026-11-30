@@ -124,6 +124,20 @@ explicit `--effort` the model does not accept is refused (a Settings pick is low
 accepted effort). `--effort` without `--model` is refused. Model lists are cached for 10 minutes; `--refresh-models` looks again. Never run the task
 as a native subagent instead.
 
+**Umbrella leads.** When a lead asks its coordinator for a worktree, the coordinator starts a new
+lead there with `--umbrella <the asking lead>` (leads only): the new lead is linked under the one
+that asked, its **umbrella**, and the sidebar draws it there. The link is recorded once Orca
+confirms the start. What an umbrella and its builds do: [roles/lead.md](roles/lead.md) (Umbrella
+and builds).
+
+```sh
+orca-flow umbrella show                         # your umbrella, or your builds with their state and PR
+orca-flow umbrella notify --subject "PR #<n> open" --body "<one line>"   # a build's note to its umbrella
+orca-flow umbrella link <lead> --under <lead>   # only when the user asks; unlink <lead> undoes it
+```
+
+A lead is named by its dispatch id (`ctx_…`), task id, terminal handle or `current` (yourself).
+
 ### Which model
 
 `orca-flow route --role worker --kind <kind> --explain` (or `--type <id>`) shows the choice, the row
