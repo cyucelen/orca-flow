@@ -111,6 +111,35 @@ const umbrellaFixture = { ...fixture, coordinators: [umbrellaCoord, { ...umbrell
   wrow('wt:4286', w4286, { branch: 'BOU-4286', createdAt: 3 }),
   wrow('wt:4225', b4225, { branch: 'BOU-4225', createdAt: 4, linearIssue: 'BOU-4225' })
 ] }
+// ?unlinked=1: leads running again in a new terminal with no Orca dispatch (src/lost-leads.ts relink), one per
+// reason, through the real classification: relinks when idle, relinking, coordinator asleep, coordinator lost
+// its run, task moved on (Reattach on the row; none while its coordinator is asleep), runs twice, relink failed.
+// Their rows show under orca-flow with the reason on hover.
+const { withUnlinked } = await import('../src/worker.ts')
+const UL = (pane, title, state, over = {}) => {
+  const conversation = { agent: 'claude', id: `conv-${pane}` }
+  const ledger = { [`ctx_${pane}`]: { dispatchId: `ctx_${pane}`, runId: 'run_flow', taskId: `task_${pane}`, coordinator: 'orca-flow', coordinatorHandle: 'term_flow-main', coordinatorPane: null, title, agentType: 'claude', path: `/fixture/orca-flow/${pane}`, paneKey: `old-${pane}`, orcaSession: `old-${pane}`, seen: '2026-11-30', conversation } }
+  const probe = { paneKey: pane, terminal: `term_${pane}`, orcaSession: `session-${pane}`, agentType: 'claude', conversation, state, coordinator: 'you', title }
+  const fact = { state: 'stopped', stage: 'process_stopped', status: 'failed', assignee: `term_old-${pane}`, taskId: `task_${pane}`, runId: 'run_flow', lastError: null, latestOfTask: `ctx_${pane}`, ...over.fact }
+  return LL.classifyUnlinked(LL.unlinkedCandidates([probe], ledger, new Map()), {
+    facts: new Map([[`ctx_${pane}`, fact]]), tasks: new Map([['run_flow', over.tasks ?? [{ id: `task_${pane}`, status: 'blocked' }]]]),
+    live: new Map([[`term_${pane}`, 'tab:' + pane], ...(over.asleep ? [] : [['term_flow-main', 'tab:flow']]), ...(over.live ?? [])]), runs: [{ id: 'run_flow', terminal: 'term_flow-main' }],
+    ledger, coordinators: [], memory: new Map(over.memory ? [[`claude:conv-${pane}`, over.memory]] : []), nameOf: () => 'orca-flow', now: T
+  })
+}
+const unlinkedLeads = [
+  ...UL('ul-busy', 'Working, relinks when idle', 'working'),
+  ...UL('ul-now', 'Idle, being relinked', 'done'),
+  ...UL('ul-asleep', 'Coordinator asleep', 'done', { asleep: true }),
+  ...UL('ul-fenced', 'Coordinator lost its run', 'done', { memory: { failures: 1, at: T - 10_000, sender: 'term_flow-main', code: 'consumer_fenced', error: 'consumer_fenced: not bound to the Run' } }),
+  ...UL('ul-moved', 'Task retried elsewhere', 'done', { tasks: [{ id: 'task_ul-moved', status: 'dispatched', dispatchId: 'ctx_retry' }] }),
+  ...UL('ul-done', 'Task completed, coordinator asleep', 'done', { asleep: true, tasks: [{ id: 'task_ul-done', status: 'completed' }] }),
+  ...UL('ul-twice', 'Same conversation in two tabs', 'done', { fact: { state: 'ready', stage: 'input_accepted', status: 'dispatched', assignee: 'term_other' }, live: [['term_other', 'tab:other']] }),
+  ...UL('ul-failed', 'Last relink failed', 'done', { memory: { failures: 2, at: T - 10_000, sender: 'term_flow-main', code: 'failed', error: 'Orca did not bind a new dispatch (delivery: unknown).' } })
+]
+const ulRows = unlinkedLeads.map((u) => row(`flow:${u.agent.paneKey}`, agent(u.agent.paneKey, 'claude', u.agent.title, { coordinator: 'you', state: u.agent.state, terminal: u.agent.terminal, model: { source: 'seen', name: 'Opus 5.5' }, summary: { title: u.agent.title, goal: '', since: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: 1 } }), { repo: 'orca-flow', lastActivityAt: T - 5 * MIN }))
+const unlinkedFixture = { ...fixture, coordinators: [lostCoord('orca-flow', flowMain)], rows: withUnlinked(ulRows, unlinkedLeads) }
+if (unlinkedLeads.length !== 8) throw new Error(`Unlinked preview expected 8 leads, got ${unlinkedLeads.length}`)
 const LIGHT = { '--orca-background': '#f7f7f9', '--orca-foreground': '#1c1c20', '--orca-muted-foreground': '#5f5f69', '--orca-border': '#e1e1e7', '--orca-accent': '#ececf0' }
 // ?w=340 narrows the page to a sidebar's width (Chrome's windows are wider; crop the shot); ?theme=light draws Orca's light colors; ?fold=1 folds the umbrella lead's builds once drawn (?umbrella=1).
 const bridge = `<script>
@@ -119,7 +148,7 @@ if (new URLSearchParams(location.search).has('w')) document.documentElement.styl
 // ?menu=<pane> right-clicks that agent's row, and &item=<text> then clicks the menu item with that text (e.g. menu=b4225&item=Put under).
 if (new URLSearchParams(location.search).has('menu')) { const q = new URLSearchParams(location.search); const t = setInterval(() => { const r = document.querySelector('[data-menu="agent:' + q.get('menu') + '"]'); if (!r) return; clearInterval(t); const b = r.getBoundingClientRect(); r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: b.left + 90, clientY: b.top + 10 })); if (q.has('item')) setTimeout(() => [...document.querySelectorAll('.ctx [data-i]')].find((i) => i.textContent.includes(q.get('item')))?.click(), 300); }, 100); }
 if (new URLSearchParams(location.search).has('fold')) { const t = setInterval(() => { const b = document.querySelector('[data-fold^="umbrella:"]'); if (b) { clearInterval(t); b.click(); } }, 100); }
-const fixture = new URLSearchParams(location.search).has('umbrella') ? ${JSON.stringify(umbrellaFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
+const fixture = new URLSearchParams(location.search).has('umbrella') ? ${JSON.stringify(umbrellaFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('unlinked') ? ${JSON.stringify(unlinkedFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
 // ?lost=asleep: their coordinators are asleep (no sender), so a lost lead cannot restore yet.
 if (new URLSearchParams(location.search).get('lost') === 'asleep') fixture.lostLeads = fixture.lostLeads.map((l) => ({ ...l, sender: null }));
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
