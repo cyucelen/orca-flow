@@ -1769,3 +1769,16 @@ test('an Asleep row stays right-clickable: aria-disabled without a resume id, da
   assert.match(app, /asleepMenuHead\(row\)/, 'agentMenu leads with it')
   assert.match(app, /resumeAsleep\(row\.id, a\.paneKey\)/, 'Resume runs what the row click runs')
 })
+
+test('the sidebar\'s scroll areas hide their bar but still scroll; the dialogs keep theirs', () => {
+  const css = readFileSync(new URL('./panel/panel.css', import.meta.url).pathname, 'utf8')
+  const areas = ['main', '.attention', '.lsec', '.gsec', '.gpop', '.ctx.display', '.ctx.session-menu']
+  const list = /:is\(([^)]*)\) \{ scrollbar-width: none; \}/.exec(css)?.[1].split(',').map((s) => s.trim()) ?? []
+  assert.deepEqual(list, areas, 'one shared rule lists every sidebar scroll area')
+  assert.match(css, /:is\(main, \.attention, \.lsec, \.gsec, \.gpop, \.ctx\.display, \.ctx\.session-menu\)::-webkit-scrollbar \{ display: none; \}/, 'Chromium hides the bar for the same areas')
+  for (const a of areas) {
+    const rule = new RegExp(`(?:^|\\n)${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? ''
+    assert.ok(rule.length > 0, `${a} has a rule`)
+    assert.ok(!/overflow(-y)?:\s*hidden/.test(rule), `${a} does not clip (overflow: hidden)`)
+  }
+})
