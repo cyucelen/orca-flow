@@ -30,7 +30,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeJsonFile } from './coordinators.ts'
-import type { LeadLedger } from './lost-leads.ts'
+import { currentDispatch, type LeadLedger } from './lost-leads.ts'
 import type { AgentState, WorkspaceRow } from './protocol.ts'
 
 export const UMBRELLAS_FILE = join(homedir(), '.orca-flow', 'umbrellas.json')
@@ -89,13 +89,8 @@ export function updateUmbrellas(path: string, change: (store: Umbrellas) => Umbr
 
 // ---------- identity ----------
 
-/** The dispatch a lead runs under now: `id` followed along the ledger's restoredAs chain. */
-export function currentDispatch(id: string, ledger: LeadLedger): string {
-  const seen = new Set<string>()
-  let at = id
-  while (ledger[at]?.restoredAs && !seen.has(at)) { seen.add(at); at = ledger[at].restoredAs! }
-  return at
-}
+/** The dispatch a lead runs under now: `id` followed along the ledger's restoredAs chain (src/lost-leads.ts, which Restore and Relink write). */
+export { currentDispatch }
 
 /** The ref with its dispatch moved forward to the current one. */
 export const canonical = (ref: LeadRef, ledger: LeadLedger): LeadRef => ({ dispatch: ref.dispatch ? currentDispatch(ref.dispatch, ledger) : null, session: ref.session })

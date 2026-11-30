@@ -4,8 +4,9 @@
 // The live case these replay: throwaway lead "THROWAWAY relink: A", stopped, hand-resumed with
 // `claude --resume`, then relinked (`delivery: follow_up` into the same terminal).
 import { assert, test } from 'orca/testing'
+import { readFileSync } from 'node:fs'
 import {
-  classifyUnlinked, currentDispatch, ledgerEntryOf, linkLedger, linkState, lostCause, markRestored, movedOn, relinkBackoffMs, relinkDecision, relinkLead,
+  classifyUnlinked, currentDispatch, findLostLeads, ledgerEntryOf, linkLedger, linkState, lostCause, markRestored, movedOn, relinkBackoffMs, relinkDecision, relinkLead,
   reattachNote, reattachPlan, RELINK_BODY, RELINK_SUBJECT, REOPEN_SUBJECT, rememberLeads, resumeRoute, sameConversation, sendReattachNote, stoppedCandidates, unlinkedCandidates, unlinkedWords,
   type DispatchFact, type LeadLedger, type LeadRecord, type LiveProbe, type RelinkMemory, type UnlinkedReason
 } from './lost-leads.ts'
@@ -345,4 +346,45 @@ test('a lost lead whose task moved on: no Restore and not in Restore all; its ro
   assert.match(main, /data-reattach-lost="m"/)
   assert.match(main, /Asleep · Reattach/)
   assert.ok(!main.includes('data-restore="m"'))
+})
+
+// ---------- dismiss ----------
+
+test('a dismissed lead is never relinked on its own, nor offered by the stopped or closed Restore; a lead brought back is not dismissed', async () => {
+  const dismissed: LeadLedger = { ctx_b: record('ctx_b', { conversation: CLAUDE, dismissedAt: TODAY }) }
+  assert.deepEqual(unlinkedCandidates([probe('new')], dismissed, new Map()), [], 'no mark, no relink')
+  assert.equal(unlinkedCandidates([probe('new')], { ctx_b: record('ctx_b', { conversation: CLAUDE }) }, new Map()).length, 1, 'the same lead, not dismissed, is a candidate')
+  // The stopped/closed path reads the ledger's leads of each run: a dismissed one is not even looked up.
+  const calls: string[][] = []
+  const orca = async (args: string[]): Promise<any> => {
+    calls.push(args)
+    if (args[1] === 'run-list') return { runs: [{ id: 'run_1', coordinator_handle: 'term_coord' }] }
+    if (args[1] === 'worker-list') return { workers: [], page: { hasMore: false } }
+    if (args[1] === 'worker-show') return { dispatch: { id: args[3], runId: 'run_1', taskId: 'task_ctx_b', creatorDispatchId: null }, worker: { state: 'stopped', stage: 'process_stopped', updatedAt: '2026-11-30T12:00:00Z' } }
+    if (args[1] === 'task-list') return { tasks: [{ id: 'task_ctx_b', status: 'blocked' }] }
+    return null
+  }
+  const now = Date.parse('2026-11-30T13:00:00Z')
+  assert.deepEqual((await findLostLeads(orca, { ctx_b: record('ctx_b') }, new Map(), now)).map((l) => [l.dispatchId, l.cause]), [['ctx_b', 'stopped']], 'not dismissed: offered')
+  calls.length = 0
+  assert.deepEqual(await findLostLeads(orca, dismissed, new Map(), now), [])
+  assert.ok(!calls.some((c) => c[1] === 'worker-show'), 'dismissed: not looked up')
+  // Resume or Reattach by hand brings it back under a new dispatch: that entry carries no dismissal.
+  const back = linkLedger(dismissed, 'ctx_b', { dispatchId: 'ctx_c', taskId: 't_c', paneKey: 'p' }, TODAY)
+  assert.equal(back.ctx_c.dismissedAt, undefined)
+  assert.equal(currentDispatch('ctx_b', back), 'ctx_c')
+})
+
+test('a moved-on lost lead’s menu leads with Reattach (or why not), then Dismiss and worktree actions', () => {
+  const l: LostLead = { dispatchId: 'm', runId: 'run', taskId: 't', coordinator: 'flow', title: 'm', agentType: 'claude', worktreeId: 'ws', path: null, repo: 'r', lostAt: 1, sender: 'term_c', cause: 'closed', movedOn: { why: 'settled', short: 'task completed', detail: 'its task was completed', status: 'completed' } }
+  const ws = row([agent('x')], { id: 'ws', priority: 'P1', pr: { number: 7, url: 'https://example.invalid/pull/7', state: 'open' } as WorkspaceRow['pr'] })
+  const plan = lostMenuPlan(l, [l], 'Orca Flow', ws)
+  assert.deepEqual(plan.head, { reattach: true })
+  assert.equal(plan.dismiss, true)
+  assert.deepEqual(plan.workspace && { id: plan.workspace.id, priority: plan.workspace.priority, pr: plan.workspace.pr }, { id: 'ws', priority: 'P1', pr: { number: 7, url: 'https://example.invalid/pull/7' } })
+  assert.deepEqual(lostMenuPlan({ ...l, sender: null }, [l], 'Orca Flow', ws).head, { cantRestore: "Can't reattach yet: Orca Flow is asleep", tip: lostTip({ ...l, sender: null }, 'Orca Flow') })
+  const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
+  const menu = app.slice(app.indexOf('function lostMenu('), app.indexOf('function lostMenu(') + 2400)
+  const at = (s: string) => menu.indexOf(s)
+  assert.ok(at("label: 'Restore'") < at("label: 'Reattach'") && at("label: 'Reattach'") < at("label: 'Dismiss'") && at("label: 'Dismiss'") < at("label: 'Remove worktree'"), 'Restore or Reattach first, then Dismiss and Remove worktree')
 })

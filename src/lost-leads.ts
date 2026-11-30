@@ -146,7 +146,8 @@ export function linkLedger(ledger: LeadLedger, from: string, to: Partial<LeadRec
   const links = uniq([...(old.links ?? [from]), ...(ledger[to.dispatchId]?.links ?? []), to.dispatchId])
   const next: LeadLedger = { ...ledger, [from]: { ...old, seen: today, restoredAs: to.dispatchId, links } }
   if (Object.keys(to).length > 1 || ledger[to.dispatchId]) {
-    const { restoredAs: _r, ...base } = { ...old, ...ledger[to.dispatchId], ...to }
+    // The continuation is a lead brought back: it never inherits the old entry's dismissal.
+    const { restoredAs: _r, dismissedAt: _d, ...base } = { ...old, ...ledger[to.dispatchId], ...to }
     next[to.dispatchId] = { ...base, seen: today, links }
   }
   for (const id of links) if (next[id] && JSON.stringify(next[id].links) !== JSON.stringify(links)) next[id] = { ...next[id], links }
@@ -342,7 +343,7 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
     }
     // The ledger's leads of this run that nothing continued: a closed lead's terminal is released, so it is not retained.
     const since = new Date(now - LOST_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10)
-    const kept = Object.values(ledger).filter((e) => e.runId === r.id && !e.restoredAs && e.seen >= since && !retained.some((w) => w.dispatchId === e.dispatchId))
+    const kept = Object.values(ledger).filter((e) => e.runId === r.id && !e.restoredAs && !e.dismissedAt && e.seen >= since && !retained.some((w) => w.dispatchId === e.dispatchId))
       .map((e): ListedWorker => ({ dispatchId: e.dispatchId, taskId: e.taskId, runId: r.id, resource: { worktreeId: e.path ? `ledger::${e.path}` : undefined } }))
     const candidates = [...new Map([...restartCandidates(retained, ledger), ...stoppedCandidates(retained, ledger), ...kept].map((w) => [w.dispatchId!, w])).values()]
     if (!candidates.length) continue
@@ -595,14 +596,16 @@ export function ledgerEntryOf(probe: ConversationProbe, ledger: LeadLedger): Lea
 /**
  * Pure: the live agents that are recorded leads (sameConversation with a ledger entry) and have no
  * dispatch bound to their pane in Orca's lineage (`attemptOf`): each with the ledger entry of the
- * dispatch it last ran under (followed along restoredAs). A pane with any dispatch is linked.
+ * dispatch it last ran under (followed along restoredAs). A pane with any dispatch is linked; a lead
+ * the user dismissed is left alone.
  */
 export function unlinkedCandidates(agents: LiveProbe[], ledger: LeadLedger, attemptOf: Map<string, unknown> | undefined): UnlinkedCandidate[] {
   const out: UnlinkedCandidate[] = []
   for (const agent of agents) {
     if (!agent.terminal || attemptOf?.has(agent.paneKey)) continue
     const entry = ledgerEntryOf(agent, ledger)
-    if (entry) out.push({ agent, entry, key: conversationKey({ ...agent, conversation: agent.conversation ?? entry.conversation }) })
+    // Dismissed by the user: never marked or relinked on its own (Resume on its row still brings it back, by hand).
+    if (entry && !entry.dismissedAt) out.push({ agent, entry, key: conversationKey({ ...agent, conversation: agent.conversation ?? entry.conversation }) })
   }
   return out
 }
