@@ -95,7 +95,12 @@ export type Lineage = {
    * the host's, so remoteRowsOf joins it to a host agent only by that agent's `address`.
    */
   hostDispatchOf?: Map<string, { dispatcher: string; state: 'open' | 'settled' }>
+  /** worker pane -> that dispatch's run and task, and whether it was kept open (a lead): what the lead ledger records (src/lost-leads.ts) */
+  attemptOf?: Map<string, Attempt>
 }
+
+/** One dispatch of a live worker pane: its run and task, and whether it is kept open after it reports (how leads are started). */
+export type Attempt = { dispatchId: string; runId: string; taskId: string; keptOpen: boolean }
 
 /** Dispatch states after which the agent no longer holds its task: it reported, or was ended. */
 const SETTLED = new Set(['succeeded', 'failed', 'abandoned', 'cancelled', 'canceled', 'stopped'])
@@ -230,7 +235,7 @@ export function writeOwners(owners: Owners, path = OWNERS_FILE): void {
 }
 
 /** Write via a temp file and rename, so a reader never sees half a file. */
-function writeJsonFile(path: string, data: unknown): void {
+export function writeJsonFile(path: string, data: unknown): void {
   mkdirSync(join(path, '..'), { recursive: true })
   const tmp = `${path}.${process.pid}.tmp`
   writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n')
@@ -367,6 +372,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
   const dispatchOf = new Map<string, 'open' | 'settled'>()
   const dispatchIdOf = new Map<string, string>()
   const hostDispatchOf = new Map<string, { dispatcher: string; state: 'open' | 'settled' }>()
+  const attemptOf = new Map<string, Attempt>()
   const coordinating = new Set<string>()
   for (const r of runs.runs ?? []) {
     const handle: string | null = r.coordinator_handle
@@ -374,8 +380,8 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
     const listed = await run(['orchestration', 'worker-list', '--run', r.id, '--full', ...(opts.includeRemote ? ['--include-remote'] : [])]).catch(() => null)
     if (!listed) continue
     // The full record names fields differently from the concise one: read both.
-    type Row = { terminal: any; state: any; terminalState: any; taskId: any; dispatchId: any; parentTask: any; remote: boolean; remotePane: string | null; hostPane: string | null }
-    const rows: Row[] = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, remote: remoteWorkerHost(w) !== null, remotePane: remoteWorkerPane(w), hostPane: null }))
+    type Row = { terminal: any; state: any; terminalState: any; taskId: any; dispatchId: any; parentTask: any; remote: boolean; remotePane: string | null; hostPane: string | null; keptOpen: boolean }
+    const rows: Row[] = (listed.workers ?? []).map((w: any) => ({ terminal: w.terminal ?? w.agentTerminalHandle, state: w.state ?? w.workerState, terminalState: w.terminalState, taskId: w.taskId, dispatchId: w.dispatchId, parentTask: w.projection?.parent?.taskId, remote: remoteWorkerHost(w) !== null, remotePane: remoteWorkerPane(w), hostPane: null, keptOpen: w.resource?.retainedReason === 'user_requested' }))
     if (opts.includeRemote) {
       // One read per (run, host) for the workers this machine only knows by `server`.
       const byEnv = new Map<string, Map<string, Row>>()
@@ -423,6 +429,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
       if (dispatchOf.get(pane) !== 'open') {
         dispatchOf.set(pane, SETTLED.has(w.state) ? 'settled' : 'open')
         if (typeof w.dispatchId === 'string' && !w.remote) dispatchIdOf.set(pane, w.dispatchId)
+        if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string' && !w.remote) attemptOf.set(pane, { dispatchId: w.dispatchId, runId: r.id, taskId: w.taskId, keptOpen: w.keptOpen })
       }
     }
   }
@@ -437,7 +444,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
     const dir = dirOfClosed.get(handle)
     if (dir) dirOfTerminal.set(handle, dir)
   }
-  return { dispatcherOf, paneOf, dirOfTerminal, dispatchOf, dispatchIdOf, hostDispatchOf, runs: (runs.runs ?? []).filter((r: any) => r.coordinator_handle).map((r: any) => ({ id: r.id, terminal: r.coordinator_handle })) }
+  return { dispatcherOf, paneOf, dirOfTerminal, dispatchOf, dispatchIdOf, hostDispatchOf, attemptOf, runs: (runs.runs ?? []).filter((r: any) => r.coordinator_handle).map((r: any) => ({ id: r.id, terminal: r.coordinator_handle })) }
 }
 
 /** Changes a coordinator's look in its file, keeping everything else. */

@@ -23,7 +23,7 @@ import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
 import { associateSession, chooseSession, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
 import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, finishedAgents, freeLooks, localRows, NO_RESUME_ID, runSession, showable, type ChatTarget } from './view.ts'
-import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, HostView, LinearData, Priority, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
+import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, HostView, LinearData, LostLead, Priority, RestoreOutcome, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
 import { claimsAsk, leadAgent, nextTarget } from './rank.ts'
 import { createWriter } from './writer.ts'
 import { configFile, configuredWriters, readSettings, writeSettings } from './config.ts'
@@ -38,6 +38,7 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
+import { findLostLeads, markRestored, ownRestored, placeAll, readLeads, readRecoveredLeads, rememberLeads, restoreFits, restoreLead, writeLeads, type FoundLead } from './lost-leads.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
 import { readFootprint, readProcs, startedGroups } from './started.ts'
@@ -991,6 +992,40 @@ function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string
 }
 
 /**
+ * Leads Orca abandoned in a restart (src/lost-leads.ts), as last read: Orca's CLI is read in the
+ * background every few minutes (and at once after a Restore), so a snapshot never waits on it.
+ * `restoredHere`: leads restored since that read, left out until the next one confirms it.
+ */
+let lostFound: FoundLead[] = []
+let lostAt = 0
+let lostLoading = false
+const restoredHere = new Set<string>()
+const LOST_RECHECK_MS = 5 * 60_000
+
+function refreshLostLeads(orca: OrcaWorkerApi, onLoaded: () => void): void {
+  if (lostLoading || Date.now() - lostAt < LOST_RECHECK_MS) return
+  lostLoading = true
+  findLostLeads(orcaRunner(ORCA_BIN), readLeads(), readRecoveredLeads())
+    .then((found) => {
+      const changed = JSON.stringify(found) !== JSON.stringify(lostFound)
+      lostFound = found
+      lostAt = Date.now()
+      restoredHere.clear()
+      if (changed) onLoaded()
+    })
+    .catch((e: Error) => orca.log(`lost leads failed: ${e.message}`))
+    .finally(() => (lostLoading = false))
+}
+
+/** A coordinator's name as the sidebar shows it ('you' is You). */
+export const nameOfCoordinator = (snap: Pick<Snapshot, 'coordinators'>, key: string) => (key === 'you' ? 'You' : snap.coordinators.find((c) => c.key === key)?.name ?? key)
+
+/** Pure: the snapshot's lost leads: placed under their coordinators, each with the live terminal its Restore sends from. */
+export function lostLeadsOf(found: FoundLead[], ctx: Parameters<typeof placeAll>[1], skip: Set<string> = new Set()): LostLead[] {
+  return placeAll(found.filter((f) => !skip.has(f.dispatchId)), ctx)
+}
+
+/**
  * What Orca said about bots at the last read: `orca bot list` (null until it answered once) and
  * `orca automations list`. Both are slow-ish CLI calls, so they are read in the background at most
  * once a minute and a snapshot never waits on them; a failed read keeps the last good one.
@@ -1060,6 +1095,7 @@ export async function snapshot(
     for (const p of remotePanes) if (!remoteFirstSeen.has(p)) remoteFirstSeen.set(p, seenAt)
     for (const p of [...remoteFirstSeen.keys()]) if (!remotePanes.includes(p)) remoteFirstSeen.delete(p)
     refreshLineage(orca, onLineage, [...allRows.flatMap(r => r.agents.map(a => a.paneKey)), ...remotePanes], roots, paired !== null)
+    refreshLostLeads(orca, onLineage)
     // Folder workspaces (your coordinators live in them) have no identity key; ask the plugin API for their ids.
     // Only this machine's: an Orca that lists paired hosts' workspaces too may have the same path on one.
     // While a paired host has rows, the same list says which of them Orca can open here (remoteOpenIds).
@@ -1078,6 +1114,11 @@ export async function snapshot(
     // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
     const remembered = rememberOwners(all, owners)
     if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
+    // Record every live lead's coordinator and run, so a lead Orca abandons in a restart is placed and restored (src/lost-leads.ts).
+    const ledger = readLeads()
+    const leads = lineageAt > 0 ? rememberLeads(all, lineage, ledger) : null
+    if (leads) try { writeLeads(leads) } catch (e) { orca.log(`saving leads failed: ${(e as Error).message}`) }
+    const lostLeads = lostLeadsOf(lostFound, { ledger: leads ?? ledger, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, restoredHere)
     allRows = all
     for (let i = 0; i < onDisk.length; i++) {
       const c = onDisk[i]
@@ -1130,7 +1171,7 @@ export async function snapshot(
     const remoteRows = withoutHeld(remoteRowsOf(paired, localPs, onDisk, lineage, owners, store.summaries, listed), held)
     return {
       rows: remoteRows.length ? [...rows, ...remoteRows] : rows, source: 'cli', capacity: capacityOf(all, pressureLevel()), coordinators, ready: lineageAt > 0, ...(bots !== undefined ? { bots } : {}),
-      ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {})
+      ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {}), ...(lostLeads.length ? { lostLeads } : {})
     }
   } catch (e) {
     orca.log(`orca worktree ps failed, using workspace.list: ${(e as Error).message}`)
@@ -1623,6 +1664,46 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     return result
   })
+  // ---------- restoring leads Orca abandoned in a restart ----------
+  /**
+   * One Restore click (a lead, or a coordinator's Restore all): checks that every lead asked for
+   * still is lost and that they all fit in memory (nothing starts otherwise), then restores them one
+   * at a time from their run's live coordinator (src/lost-leads.ts restoreLead). A restored lead is
+   * remembered as its coordinator's at once, and the lineage and lost leads are read again.
+   */
+  const restoringLeads = new Set<string>()
+  orca.panels.handle('sidebar.restoreLeads', ({ dispatchIds }) => exclusive(restoringLeads, 'restore', async (): Promise<{ ok: boolean; error?: string; outcomes: RestoreOutcome[] }> => {
+    const snap = latest?.source === 'cli' ? latest : await refresh()
+    const leads = (dispatchIds ?? []).map((id) => snap.lostLeads?.find((l) => l.dispatchId === id))
+    const missing = (dispatchIds ?? []).filter((_, i) => !leads[i])
+    const found = leads.filter((l): l is LostLead => Boolean(l))
+    const outcomes: RestoreOutcome[] = missing.map((id) => ({ dispatchId: id, ok: false, code: 'failed', error: 'It is no longer listed as lost: it may have been restored already. Nothing was sent.' }))
+    // A lead whose coordinator has no live session cannot be restored yet: its coordinator opens first.
+    const asleep = found.filter((l) => !l.sender)
+    for (const l of asleep) outcomes.push({ dispatchId: l.dispatchId, ok: false, code: 'asleep', coordinator: l.coordinator, error: `Open ${nameOfCoordinator(snap, l.coordinator)} first: Restore sends from the coordinator that runs this lead. Nothing was sent.` })
+    const ready = found.filter((l) => l.sender)
+    const fits = restoreFits(snap.capacity, ready.length)
+    if (!fits.ok) return { ok: false, error: fits.error, outcomes: [...outcomes, ...ready.map((l) => ({ dispatchId: l.dispatchId, ok: false, code: 'capacity' as const, error: fits.error }))] }
+    for (const l of ready) {
+      const outcome = await restoreLead(run, l, l.sender!, nameOfCoordinator(snap, l.coordinator))
+      outcomes.push(outcome)
+      if (!outcome.restored) continue
+      restoredHere.add(l.dispatchId)
+      try {
+        writeLeads(markRestored(readLeads(), l, outcome.restored.dispatchId))
+        const shown = await run(['terminal', 'show', '--terminal', outcome.restored.terminal]).catch(() => null)
+        const pane = terminalPane(shown?.terminal)
+        const kept = readLeads()[l.dispatchId]
+        writeOwners(ownRestored(readOwners(), l.coordinator, [pane, kept?.orcaSession]))
+      } catch (e) { orca.log(`recording restored lead ${l.dispatchId} failed: ${(e as Error).message}`) }
+    }
+    // Draw the restored leads under their coordinators now; Orca's own records follow.
+    lineageAt = 0
+    lostAt = 0
+    refreshSoon()
+    const failed = outcomes.filter((o) => !o.ok)
+    return { ok: failed.length === 0, ...(failed.length ? { error: failed.length === 1 ? failed[0].error : `${failed.length} of ${outcomes.length} leads did not come back` } : {}), outcomes }
+  }, () => ({ ok: false, error: 'Another Restore is still running; wait for it to finish.', outcomes: [] })))
   orca.panels.handle('sidebar.removeWorktree', async ({ workspaceId, force }) => {
     const refused = refusedRemote(workspaceId)
     if (refused) return { removed: false, reason: refused }

@@ -7,7 +7,7 @@ import { askKey } from './coordinator-sessions.ts'
 // open (what it is about, the ask at a glance, one button to jump); then the coordinators tree.
 // Characters carry everything: color = project, shape = role, face = state.
 import { approvalSummary } from './approval.ts'
-import type { AgentInfo, AutomationPane, AutomationView, Bot, Capacity, CockpitStats, Coordinator, HostView, LinearData, LinearIssue, LookShape, Look, SkillReloadEntry, Snapshot, StartedGroup, UpdateState, WakeOutcome, WorkspaceRow } from './protocol.ts'
+import type { AgentInfo, AutomationPane, AutomationView, Bot, Capacity, CockpitStats, Coordinator, HostView, LinearData, LinearIssue, LookShape, Look, LostLead, SkillReloadEntry, Snapshot, StartedGroup, UpdateState, WakeOutcome, WorkspaceRow } from './protocol.ts'
 import { AGY_WAITING_TIP, CODEX_WAITING_TIP, RELOAD_TIP, visibleReload } from './skill-reload.ts'
 import { mixedProviders, providerBadge, providerMark, providerOf } from './providers.ts'
 import { PROVIDER_LOGOS } from './provider-logos.ts'
@@ -292,6 +292,22 @@ export const asleep = (row: WorkspaceRow): boolean => Boolean(row.folderOf) && !
 
 /** A paired host's agent can be put to sleep from here: its worktree has a live terminal (the worker re-checks everything). */
 export const remoteSleepable = (row: WorkspaceRow): boolean => Boolean(row.host) && row.liveTerminals > 0
+/** What a lost lead's row says on hover: what happened, and what a click does. */
+export const lostTip = (l: LostLead, coordinator: string) => l.sender
+  ? 'Orca closed this lead when it restarted. Click to restore it: its own conversation, in its run, with its mail working.'
+  : `Orca closed this lead when it restarted. ${coordinator} is asleep: a click opens it, then click again to restore the lead.`
+
+/**
+ * The tree's row for a lead Orca abandoned in a restart (Snapshot.lostLeads): drawn asleep, as a
+ * lead, under its coordinator. It stands for no live pane or workspace; a click restores it.
+ */
+export function lostRow(l: LostLead): Placed {
+  const a: AgentInfo = { paneKey: `lost:${l.dispatchId}`, workingMode: null, coordinator: l.coordinator, leadPane: null, parentPane: null, orcaSession: null, dispatch: 'settled', terminal: null, question: null, state: 'done', title: l.title, agentType: l.agentType, live: false,
+    summary: { title: l.title, goal: '', since: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: l.lostAt } }
+  const row: WorkspaceRow = { id: `lost:${l.dispatchId}`, name: l.title, branch: null, repo: l.repo, path: l.path, main: false, agents: [a], state: 'done', priority: null, card: null, parentId: null,
+    liveTerminals: 0, pinned: false, unread: false, active: false, workspaceStatus: null, lastActivityAt: l.lostAt, createdAt: l.lostAt, pr: null, folderOf: l.coordinator, lostLead: l }
+  return { a, row }
+}
 
 function coordinatorName(key: string, coordinators: Coordinator[]): string {
   return key === 'you' ? 'You' : (coordinators.find((c) => c.key === key)?.name ?? key)
@@ -374,6 +390,7 @@ const ICON: Record<string, string> = {
   pause: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 4v8M10 4v8"/></svg>',
   search: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>',
   chev: '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 2l3 3-3 3"/></svg>',
+  restore: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v3h3"/></svg>',
   plus: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 3.5v9M3.5 8h9"/></svg>'
 }
 
@@ -1421,7 +1438,7 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
   // A paired host's row always says which host and project it is on, nested or not, and how old its
   // data is: its own last activity there, or while the host is stale when it was last seen.
   const right = status ?? (p.row.host ? `${chip}${prBadge(p.row.pr)}${hostLabel(p.row)}<span class="soft">${esc(p.row.repo)}</span>${remoteAge(p.row, ui.now)}`
-    : asleep(p.row) ? '<span class="rstatus sleeping">Asleep</span>' : reloadMark(ui, p.a.paneKey) + (lead
+    : p.row.lostLead ? `<span class="rstatus sleeping">Asleep · ${p.row.lostLead.sender ? 'Restore' : 'open coordinator'}</span>` : asleep(p.row) ? '<span class="rstatus sleeping">Asleep</span>' : reloadMark(ui, p.a.paneKey) + (lead
     ? `${own ? `${chip}${prBadge(p.row.pr)}` : ''}`
     : `${chip}${prBadge(p.row.pr)}${soft ? `<span class="soft">${esc(p.row.repo)}</span>` : ''}<span class="age">${ago(p.row.lastActivityAt, ui.now)}</span>`))
   const cls = `item${indent ? ' indent' : ''}${done ? ' finished' : ''}${current ? ' current' : ''}${p.row.host ? ' remote' : ''}${p.row.host?.stale ? ' stale' : ''}`
@@ -1434,7 +1451,7 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
   if (removable(p, all) && !status) {
     return `<div class="${cls}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p)} role="button" tabindex="0">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span><button class="act" data-remove="${esc(p.row.id)}" data-target="agent:${esc(p.a.paneKey)}">remove</button></div>`
   }
-  return `<button class="${cls}" ${openAttrs(p)} ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span></button>`
+  return `<button class="${cls}" ${openAttrs(p, coordinators)} ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span></button>`
 }
 
 /**
@@ -1443,7 +1460,7 @@ function agentLine(p: Placed, all: AgentInfo[], coordinators: Coordinator[], sof
  * worktree can go. The remove flow still refuses a dirty checkout or an unmerged PR.
  */
 export const removable = ({ a, row }: Placed, all: AgentInfo[]) =>
-  !row.host && a.summary?.role === 'lead' && (a.dispatch === 'settled' || row.pr?.state === 'merged') &&
+  !row.host && !row.lostLead && a.summary?.role === 'lead' && (a.dispatch === 'settled' || row.pr?.state === 'merged') &&
   canRemove(row) && faceOf(a) === 'done' && !leadsOpenWork(a, all)
 
 /** A review of a worktree with an open PR: the PR is what to look at, one click away. */
@@ -1459,9 +1476,10 @@ export const NO_RESUME_ID = 'Asleep: no saved conversation id was recorded for i
  * A coordinator's own ask, or its current session's ask once that chat is closed, opens the
  * coordinator as its tree row does (waking it).
  */
-const openAttrs = (p: Placed) =>
+const openAttrs = (p: Placed, coordinators: Coordinator[] = []) =>
   // One Orca lists (openId) opens by its row id: the worker opens it by that id, or says where it opens if Orca refuses.
   p.row.host ? (p.row.openId ? `data-open="${esc(p.row.id)}"` : `aria-disabled="true" data-tip="${esc(remoteTip(p.row))}"`)
+  : p.row.lostLead ? `data-restore="${esc(p.row.lostLead.dispatchId)}" data-tip="${esc(lostTip(p.row.lostLead, coordinatorName(p.row.lostLead.coordinator, coordinators)))}"`
   : asleep(p.row) ? (p.row.resumeId ? `data-resume="${esc(p.a.paneKey)}" data-workspace="${esc(p.row.id)}" data-tip="Asleep: click to resume this conversation"` : `disabled data-tip="${esc(NO_RESUME_ID)}"`)
   : p.row.coordinator && p.row.coordinatorMember && p.row.liveTerminals === 0 ? `data-coordinator="${esc(p.row.coordinator)}"`
   : !p.a.terminal && (p.row.coordinatorMember || p.row.folderOf) ? 'disabled data-tip="Exact session unavailable"' : p.row.coordinator && !p.row.coordinatorMember ? `data-coordinator="${esc(p.row.coordinator)}"` : `data-open="${esc(p.row.id)}"${p.a.terminal ? ` data-terminal="${esc(p.a.terminal)}"` : ''}`
@@ -1514,7 +1532,7 @@ export function coordinatorCharacter(c: Coordinator, size = 16, face?: Face): st
   return character(coordinatorColor(c), c.look?.shape ?? 'pentagon', face ?? (activity ? faceOf(activity) : 'idle'), size, true, activity ? askKindOf(activity) : 'question')
 }
 
-function coordinatorBlock({ c, mine, lines, auxiliary }: TreeBlock, all: AgentInfo[], snap: Snapshot, ui: UiState, mixed: boolean): string {
+function coordinatorBlock({ c, mine, lines, auxiliary, lost }: TreeBlock, all: AgentInfo[], snap: Snapshot, ui: UiState, mixed: boolean): string {
   const { coordinators, focusedPanes: focused } = snap
   const single = c.repos.length === 1 ? c.repos[0] : null
   const color = coordinatorColor(c)
@@ -1570,7 +1588,18 @@ function coordinatorBlock({ c, mine, lines, auxiliary }: TreeBlock, all: AgentIn
     : c.you
     ? `<button class="item coord" data-fold="${esc(c.key)}" aria-expanded="${!folded}">${mark}${head}</button>`
     : `<div class="item coord${current ? ' current' : ''}" data-menu="coordinator:${esc(c.key)}"${current ? ' aria-current="true"' : ''}>${mark}<button class="coord-open" data-coordinator="${esc(c.key)}" aria-label="Open ${esc(c.name)}">${tipped(character(color, shape, face, 28, true, ask, !ringed), tip, face === 'asks' ? ASK_TONE[ask] : '')}</button>${handoverBadge(c, snap, mixed, ui.status.get(`coordinator:${c.key}`))}<button class="coord-name" data-coordinator="${esc(c.key)}" aria-label="Open ${esc(c.name)}"${runTip}><span class="coord-label"><span class="name">${esc(c.name)}</span><span class="sub">${esc(sub)}</span></span></button><span class="r">${rowStatus(ui, `coordinator:${c.key}`, true) ?? `${autoCount}${sessionStatus}`}</span>${fold}</div>`
-  return `<section class="coordinator">${row}${folded || !body ? '' : `<div class="group">${body}</div>`}${folded || auxiliary ? '' : autoBlock}</section>`
+  return `<section class="coordinator">${row}${folded || !body ? '' : `<div class="group">${body}</div>${restoreAll(c, lost ?? [], ui)}`}${folded || auxiliary ? '' : autoBlock}</section>`
+}
+
+/**
+ * A coordinator's "Restore all" under its lost leads, when it has two or more: restores every one
+ * of them in one click (after the memory check). Per coordinator, as each coordinator restores its own.
+ */
+function restoreAll(c: Coordinator & { you?: boolean }, lost: LostLead[], ui: UiState): string {
+  if (lost.length < 2) return ''
+  const key = `restore:${c.key}`
+  const tip = lost.some((l) => !l.sender) ? `${c.you ? 'Their coordinator is' : `${c.name} is`} asleep: a click opens it first.` : `Restore all ${lost.length} leads Orca closed when it restarted, each on its own conversation.`
+  return `<button class="item restore-all" data-restore-all="${esc(c.key)}" data-tip="${esc(tip)}">${ICON.restore}<span class="t">Restore all ${lost.length} leads</span><span class="r">${rowStatus(ui, key) ?? ''}</span></button>`
 }
 
 // ---------- the tree's order, and the Option+1..9 chat shortcuts ----------
@@ -1588,7 +1617,7 @@ function handoverBadge(c: Coordinator, snap: Snapshot, mixed: boolean, status?: 
 
 /** One coordinator (or You) in the tree: its team in start order, each lead followed by its workers. */
 const auxiliaryKey = (p: Placed) => `auxiliary:${p.row.id}:${p.a.orcaSession}`
-type TreeBlock = { auxiliary?: { p: Placed; runs: { id: string; objective: string }[] }; c: Coordinator & { you?: boolean }; mine: Placed[]; lines: { p: Placed; lead?: Placed; depth: number }[] }
+type TreeBlock = { auxiliary?: { p: Placed; runs: { id: string; objective: string }[] }; c: Coordinator & { you?: boolean }; mine: Placed[]; lines: { p: Placed; lead?: Placed; depth: number }[]; lost?: LostLead[] }
 
 /** Vertical rails follow actual ancestors and end at their last direct child connector. */
 function treeRails(lines: TreeBlock['lines'], index: number, trunk: number): string {
@@ -1617,7 +1646,7 @@ function treeRails(lines: TreeBlock['lines'], index: number, trunk: number): str
  * coordinator wakes up or goes to sleep. The tree holds every open session in its place: what runs,
  * done agents with work in flight, and finished ones (dimmed) that still hold a terminal.
  */
-function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial<Snapshot>, 'features' | 'automations'>, keepYou = false): TreeBlock[] {
+function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial<Snapshot>, 'features' | 'automations' | 'lostLeads'>, keepYou = false): TreeBlock[] {
   const all = snap.rows.flatMap((r) => r.agents)
   // An automation's run session shows once, under its automation: never as a chat here (Up next still lists it when it waits on you).
   const attached = attachedLookup(snap)
@@ -1636,7 +1665,9 @@ function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial
   const awake = (c: Coordinator) => Boolean(c.session || c.sessionPanes?.length)
   const you: TreeBlock['c'] = { key: 'you', name: 'You', repos: [], workspaceId: null, you: true }
   return [...snap.coordinators.filter(awake), you, ...snap.coordinators.filter((c) => !awake(c))].flatMap((c) => {
-    const mine = teamOf(c.key).sort(byStart)
+    // Leads Orca abandoned in a restart follow its live team, asleep, until restored.
+    const lost = (snap.lostLeads ?? []).filter((l) => l.coordinator === c.key)
+    const mine = [...teamOf(c.key).sort(byStart), ...lost.map(lostRow)]
     // You only shows when you have chats; a coordinator always shows, so you can open it.
     // (and, in the drawn tree, when automations no coordinator owns sit under it)
     if ('you' in c && mine.length === 0 && !keepYou) return []
@@ -1677,7 +1708,7 @@ function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial
     for (const p of roots) visit(p, lines)
     // Missing parents become roots above; cycles have none. Still show each pane once, safely.
     for (const p of mine) visit(p, lines)
-    return [{ c, mine: lines.map(l => l.p), lines }, ...separate]
+    return [{ c, mine: lines.map(l => l.p), lines, lost }, ...separate]
   })
 }
 

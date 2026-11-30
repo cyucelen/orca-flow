@@ -297,7 +297,7 @@ document.addEventListener('click', (event) => {
     void orca.shell?.openExternal(url)
     return
   }
-  const el = (event.target           ).closest             ('[data-open],[data-resume],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
+  const el = (event.target           ).closest             ('[data-open],[data-resume],[data-restore],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
   if (!el) return
   const d = el.dataset
   // Automations: a row opens its card, the fold lines open and close, the card's buttons act, Open (last) run opens its workspace.
@@ -343,6 +343,8 @@ document.addEventListener('click', (event) => {
     return
   }
   if (d.resume && d.workspace) { void resumeAsleep(d.workspace, d.resume); return }
+  if (d.restore) { void restoreLeads([d.restore]); return }
+  if (d.restoreAll && snap) { void restoreLeads((snap.lostLeads ?? []).filter((l) => l.coordinator === d.restoreAll).map((l) => l.dispatchId), `restore:${d.restoreAll}`); return }
   if (d.coordinator) {
     if (toastEl.contains(el)) hideToast()
     void wake(d.coordinator)
@@ -822,6 +824,37 @@ async function resumeAsleep(workspaceId        , pane        )                {
   }, () => !starting)
   if (!starting) return
   ui.status.set(target, { text: 'Still starting', tone: 'warn', detail: starting })
+  draw()
+}
+
+/**
+ * A click on a lost lead (or a coordinator's Restore all): the worker checks memory for all of them,
+ * then restores each from its run's coordinator. Each row shows its own outcome; a lead whose
+ * coordinator is asleep opens that coordinator, and the next click restores it.
+ */
+async function restoreLeads(ids          , allKey         )                {
+  const rowKey = (id        ) => `agent:lost:${id}`
+  if (!ids.length || ids.some((id) => ui.status.get(rowKey(id))?.tone === 'pending')) return
+  for (const id of ids) { statusMenus.delete(rowKey(id)); ui.status.set(rowKey(id), { text: 'Restoring…', tone: 'pending' }) }
+  if (allKey) ui.status.set(allKey, { text: `Restoring ${ids.length}…`, tone: 'pending' })
+  draw()
+  let result
+  try {
+    result = await orca.plugin.request('sidebar.restoreLeads', { dispatchIds: ids }, { timeoutMs: 150_000 * ids.length })
+  } catch (e) {
+    result = { ok: false, error: (e         ).message, outcomes: ids.map((id) => ({ dispatchId: id, ok: false, error: (e         ).message })) }
+  }
+  const woken = new Set        ()
+  for (const o of result.outcomes) {
+    const key = rowKey(o.dispatchId)
+    if (o.ok) ui.status.set(key, o.warnings?.length ? { text: 'Restored', tone: 'warn', detail: o.warnings.join(' ') } : { text: 'Restored', tone: 'ok' })
+    else ui.status.set(key, failedStatus(o.error ?? 'Could not restore it', o.code === 'asleep' ? 'Open coordinator first' : o.code === 'capacity' ? 'No room' : o.code === 'unbound' ? 'Coordinator lost its run' : o.code === 'fresh' ? 'Started fresh' : "Couldn't restore"))
+    if (o.code === 'asleep' && o.coordinator && o.coordinator !== 'you' && !woken.has(o.coordinator)) { woken.add(o.coordinator); void wake(o.coordinator) }
+  }
+  if (allKey) {
+    if (result.ok) ui.status.delete(allKey)
+    else ui.status.set(allKey, failedStatus(result.error ?? 'Some leads did not come back', 'Not all restored'))
+  }
   draw()
 }
 

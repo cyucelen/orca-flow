@@ -271,6 +271,10 @@ html.light .mbadge { background: color-mix(in srgb, var(--ink) 8%, transparent);
 .coordinator > .group .item.indent { padding-left: calc(var(--X2) - 9.355px); }
 .coordinator > .group .item:hover, .coordinator .item.menu-open { --rowbg: var(--hover); }
 .lane { display: contents; }
+/* A coordinator's "Restore all" under its lost leads (view.ts restoreAll): a quiet action row aligned with its leads. */
+.coordinator > .restore-all { width: calc(100% + var(--edge)); margin-inline: calc(-1 * var(--edge)) 0; padding-left: calc(var(--X1) - 9.355px); color: var(--muted); font-size: 12.5px; }
+.coordinator > .restore-all svg { width: 14px; height: 14px; flex: none; }
+.coordinator > .restore-all:hover { color: var(--ink); }
 .lane[data-branch="0"] { --lane: var(--c0); } .lane[data-branch="1"] { --lane: var(--c1); } .lane[data-branch="2"] { --lane: var(--c2); }
 .lane .item[data-branch="0"] { --br: var(--c0); } .lane .item[data-branch="1"] { --br: var(--c1); } .lane .item[data-branch="2"] { --br: var(--c2); }
 .lane:has(> .item:hover), .lane:has(> .current) { --mix: 100%; }

@@ -149,6 +149,8 @@ export type WorkspaceRow = {
    * plugin workspace id `workspace.open` takes. Absent: the row opens only from Orca's own sidebar.
    */
   openId?: string
+  /** Set only on the tree's row for a lead Orca abandoned in a restart (view.ts lostRow): a click restores it. */
+  lostLead?: LostLead
 }
 
 /**
@@ -344,6 +346,53 @@ export type Snapshot = {
   hosts?: HostView[]
   /** Settings → Features → Automations: the Orca automations of this Mac (and paired hosts, with Paired hosts on), as src/automations.ts last read them; absent while off. */
   automations?: AutomationView[]
+  /** Leads Orca gave up on when it restarted (src/lost-leads.ts): each shows asleep under its coordinator until restored. */
+  lostLeads?: LostLead[]
+}
+
+/**
+ * A lead Orca abandoned in a restart (its terminal was gone when Orca came back), with what the
+ * sidebar shows and what Restore needs. Its conversation is intact: Restore mails its old dispatch
+ * from its run's coordinator, and Orca reopens that conversation in a new terminal under a follow-up
+ * dispatch in the same run.
+ */
+export type LostLead = {
+  dispatchId: string
+  runId: string
+  taskId: string
+  /** The coordinator it shows under: its key, or 'you' when nothing says. */
+  coordinator: string
+  title: string
+  agentType: string | null
+  /** Its workspace (Orca worktree id) and checkout path. */
+  worktreeId: string
+  path: string | null
+  /** Its project, for the row's color. */
+  repo: string
+  /** When Orca abandoned it (ms). */
+  lostAt: number
+  /** The live terminal Restore sends from (its run's coordinator); null: that coordinator is asleep. */
+  sender: string | null
+}
+
+/** One lead's Restore: the new terminal and dispatch, or why it did not come back. */
+export type RestoreOutcome = {
+  dispatchId: string
+  ok: boolean
+  /**
+   * Why not: `asleep` (its coordinator has no live session: open it first), `unbound` (its coordinator
+   * no longer holds the lead's run), `workspace` (its workspace was removed), `fresh` (Orca could not
+   * reopen its conversation and started a fresh lead with the restart note), `capacity` (no room),
+   * `failed` (anything else). `error` says it in words.
+   */
+  code?: 'asleep' | 'unbound' | 'workspace' | 'fresh' | 'capacity' | 'failed'
+  error?: string
+  /** The coordinator to open for `asleep` and `unbound`. */
+  coordinator?: string
+  /** The follow-up Orca started: its dispatch, task and terminal. */
+  restored?: { dispatchId: string; taskId: string; terminal: string; delivery: string }
+  /** Done, with something left undone (keep-open, the old task's status). */
+  warnings?: string[]
 }
 
 /** One run of an automation, as the pane shows it (newest first in AutomationView.runs). */
@@ -731,6 +780,11 @@ declare module 'orca' {
     /** `reason`: why nothing was closed (`closed` 0), shown in place of a success. */
     'sidebar.sleepRemote': { input: { pane: string }; output: { closed: number; reason?: string } }
     'sidebar.closeSessions': { input: { panes: string[] }; output: { closed: number; reason?: string } }
+    /**
+     * Restores leads Orca abandoned in a restart (Snapshot.lostLeads), in order, after checking that
+     * they all fit in memory (nothing starts when they do not). One outcome per lead.
+     */
+    'sidebar.restoreLeads': { input: { dispatchIds: string[] }; output: { ok: boolean; error?: string; outcomes: RestoreOutcome[] } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean } }
     /** Removes a worktree after re-checking that it is clean and its PR merged. */
