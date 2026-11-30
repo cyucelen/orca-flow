@@ -11,6 +11,7 @@ import {
   type DispatchFact, type LeadLedger, type LeadRecord, type LiveProbe, type RelinkMemory, type UnlinkedReason
 } from './lost-leads.ts'
 import { conversationOfAgent, liveProbes, withUnlinked } from './worker.ts'
+import { buildsOf, currentDispatch as umbrellaCurrentDispatch, emptyUmbrellas, link, linkOf, liveLeadOf } from './umbrella.ts'
 import { emptyUi, lostMenuPlan, lostTip, reattachMenuHead, render, unlinkedMark } from './view.ts'
 import type { AgentInfo, LostLead, Snapshot, WorkspaceRow } from './protocol.ts'
 
@@ -24,13 +25,6 @@ const lineage = (attempts: [string, { dispatchId: string; runId?: string; taskId
   runs: [{ id: 'run_1', terminal: 'term_coord' }],
   attemptOf: new Map(attempts.map(([pane, a]) => [pane, { runId: 'run_1', taskId: `task_${a.dispatchId}`, keptOpen: true, ...a }]))
 })
-/** The walk src/umbrella.ts (cyucelen/umbrella-lead-grouping) does, copied verbatim: it must keep working on this ledger. */
-function umbrellaCurrentDispatch(id: string, ledger: LeadLedger): string {
-  const seen = new Set<string>()
-  let at = id
-  while (ledger[at]?.restoredAs && !seen.has(at)) { seen.add(at); at = ledger[at].restoredAs! }
-  return at
-}
 
 // ---------- the link book ----------
 
@@ -48,13 +42,29 @@ test('the ledger records a live lead’s provider conversation, and a new dispat
   assert.equal(next.ctx_b.restoredAs, undefined)
   assert.deepEqual(next.ctx_b.conversation, CLAUDE)
   assert.equal(next.ctx_b.paneKey, 'new')
-  assert.equal(umbrellaCurrentDispatch('ctx_a', next), 'ctx_b', 'the umbrella branch’s walk follows the chain')
+  assert.equal(umbrellaCurrentDispatch('ctx_a', next), 'ctx_b', 'src/umbrella.ts follows the chain')
   assert.equal(currentDispatch('ctx_a', next), 'ctx_b')
   assert.equal(rememberLeads([row([resumed])], lineage([['new', { dispatchId: 'ctx_b', keptOpen: false }]]), next, TODAY, () => CLAUDE), null, 'nothing new: not written')
   // A third link (Restore after a restart) extends the same history.
   const third = markRestored(next, { dispatchId: 'ctx_b', runId: 'run_1', taskId: 'task_ctx_b', coordinator: 'flow', title: 't', agentType: 'claude', worktreeId: 'w', path: null, repo: 'r', lostAt: 0, sender: null } as LostLead, 'ctx_c', TODAY)
   assert.deepEqual(third.ctx_a.links, ['ctx_a', 'ctx_b', 'ctx_c'])
   assert.equal(umbrellaCurrentDispatch('ctx_a', third), 'ctx_c')
+  assert.equal(umbrellaCurrentDispatch, currentDispatch, 'one walk: src/umbrella.ts uses the ledger’s own')
+})
+
+test('a relink keeps an umbrella link pointing at the lead’s newest dispatch (src/umbrella.ts on a ledger after linkLedger)', () => {
+  // A build lead (ctx_build) linked under its umbrella (ctx_umb) while both ran under their first dispatches.
+  let ledger: LeadLedger = { ctx_build: record('ctx_build', { conversation: CLAUDE }), ctx_umb: record('ctx_umb', { conversation: { agent: 'claude', id: 'umb' }, orcaSession: 's-umb', paneKey: 'umb' }) }
+  const store = link(emptyUmbrellas(), { dispatch: 'ctx_build', session: 's-old' }, { dispatch: 'ctx_umb', session: 's-umb' }, { ledger, by: 'test', now: new Date('2026-11-30T12:00:00Z') })
+  // The build's process exits; it is hand-resumed in a new terminal (new Orca session) and relinked, then relinked again.
+  ledger = linkLedger(ledger, 'ctx_build', { dispatchId: 'ctx_build2', taskId: 't2', paneKey: 'p2', orcaSession: 's-new', conversation: CLAUDE }, TODAY)
+  ledger = linkLedger(ledger, 'ctx_build2', { dispatchId: 'ctx_build3', taskId: 't3', paneKey: 'p3', orcaSession: 's-newer', conversation: CLAUDE }, TODAY)
+  assert.equal(umbrellaCurrentDispatch('ctx_build', ledger), 'ctx_build3')
+  const live = [{ pane: 'p3', dispatch: 'ctx_build3', session: 's-newer' }, { pane: 'umb', dispatch: 'ctx_umb', session: 's-umb' }]
+  const [, l] = linkOf(store, { dispatch: 'ctx_build3', session: 's-newer' }, ledger)!
+  assert.equal(liveLeadOf(l.child, live, ledger)?.pane, 'p3', 'the link’s child is found in its newest terminal, by its newest dispatch')
+  assert.equal(liveLeadOf(l.umbrella, live, ledger)?.pane, 'umb')
+  assert.equal(buildsOf(store, { dispatch: 'ctx_umb', session: null }, ledger).length, 1, 'still one build under the umbrella')
 })
 
 test('the ledger stays backward compatible: old entries without conversation or links are read and matched by Orca session, then pane', () => {
