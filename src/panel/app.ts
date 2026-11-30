@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
 import type { GoalAction } from '../goals.ts'
@@ -672,6 +672,8 @@ const MI: Record<string, string> = {
   trash: '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
   shuffle: '<path d="M3 7h3c4 0 5 10 9 10h6m-3-3 3 3-3 3M3 17h3c1.5 0 2.5-1.3 3.4-3M14.6 10C15.5 8.3 16.5 7 18 7h3m-3-3 3 3-3 3"/>',
   restart: '<path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4h4"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  unlink: '<path d="m18.8 12.3 1.7-1.7a5 5 0 0 0-7-7l-1.7 1.7M5.2 11.7l-1.7 1.7a5 5 0 0 0 7 7l1.7-1.7M8 2v3M2 8h3M16 19v3M19 16h3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/>',
@@ -865,7 +867,7 @@ async function restoreLeads(ids: string[], allKey?: string): Promise<void> {
 const FAILED: Record<string, string> = {
   'Handing over…': 'Handover failed', 'Starting…': "Couldn't start", 'Switching…': "Couldn't switch", 'Sleeping…': "Couldn't sleep",
   'Saving…': "Couldn't save", 'Removing…': "Couldn't remove", 'Restarting…': "Couldn't restart", 'Shuffling…': "Couldn't shuffle",
-  'Deleting…': "Couldn't delete", 'Opening…': "Couldn't open"
+  'Deleting…': "Couldn't delete", 'Opening…': "Couldn't open", 'Linking…': "Couldn't link", 'Unlinking…': "Couldn't unlink"
 }
 
 /** The wake menu behind a coordinator row's error (wakeDisplay), keyed like ui.status. */
@@ -911,6 +913,10 @@ function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
       }))
     }
   ]
+  // A lead can go under another lead of its coordinator (its umbrella), and come out again.
+  const plan = snap ? umbrellaMenuPlan(snap, a.paneKey) : null
+  if (plan?.current) items.push({ label: `Remove from ${plan.current.title}`, icon: 'unlink', run: () => unlinkUmbrella(a.paneKey) })
+  if (plan?.choices.length) items.push({ label: 'Put under…', icon: 'link', run: () => showUmbrellaPicker(a) })
   if (row.pr) items.push({ label: `Open PR #${row.pr.number}`, icon: 'pr', run: () => void orca.shell?.openExternal(row.pr!.url) })
   // Sleep is reversible (the chat is kept), so it neither looks destructive nor asks first. An Asleep
   // conversation has no terminal to close: no Sleep that cannot work.
@@ -918,6 +924,21 @@ function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
   // Hidden while any agent in the worktree is mid-turn: removing it would end that agent too.
   if (canRemove(row) && !row.host) items.push({ label: 'Remove worktree', icon: 'trash', danger: true, run: () => removeWorktree(row, target) })
   return items
+}
+
+/** Takes a lead out from under its umbrella; the worker writes the link store, the tree redraws from the next snapshot. */
+const unlinkUmbrella = (pane: string) =>
+  inline(`agent:${pane}`, 'Unlinking…', 'Removed', () => orca.plugin.request('sidebar.umbrella', { pane }))
+
+/** Put under…: the leads this one can go under (never itself or a lead below it: umbrellaMenuPlan), as a menu at its row. */
+function showUmbrellaPicker(a: AgentInfo): void {
+  const plan = snap ? umbrellaMenuPlan(snap, a.paneKey) : null
+  const target = `agent:${a.paneKey}`
+  const anchor = document.querySelector<HTMLElement>(`[data-menu="${CSS.escape(target)}"]`)?.getBoundingClientRect()
+  const items: MenuItem[] = plan?.choices.length
+    ? [{ header: 'Put under…' }, ...plan.choices.map((c): MenuItem => ({ label: c.title, icon: 'link', run: () => inline(target, 'Linking…', 'Linked', () => orca.plugin.request('sidebar.umbrella', { pane: a.paneKey, umbrella: c.pane })) }))]
+    : [{ header: 'No other lead to put it under' }]
+  openMenu(items, 12, 12, `umbrella:${a.paneKey}`, anchor, 'session-menu')
 }
 
 /**

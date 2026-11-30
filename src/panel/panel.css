@@ -388,6 +388,16 @@ html.light .mbadge { background: color-mix(in srgb, var(--ink) 8%, transparent);
 .coord-fold svg { width: 10px; height: 10px; transform: rotate(90deg); transition: transform .15s; }
 .coord-fold[aria-expanded="false"] svg { transform: none; }
 .coord-fold:hover { color: var(--ink); }
+/* An umbrella lead's row: its name over the summary of its builds (kept while they are folded), and the chevron that folds them. */
+.item.umbrella > .t { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.umb-name { overflow: hidden; text-overflow: ellipsis; }
+.umb-sum { overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.umb-sum:hover { color: var(--ink); }
+.umb-sum.needs { color: var(--ask); }
+.umb-fold { display: inline-flex; flex: none; padding: 6px 8px; margin-right: -4px; color: var(--faint); border-radius: 5px; }
+.umb-fold svg { width: 10px; height: 10px; transform: rotate(90deg); transition: transform .15s; }
+.umb-fold[aria-expanded="false"] svg { transform: none; }
+.umb-fold:hover { color: var(--ink); }
 button.item.coord { padding: 5px 6px; }
 .newcoord { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; padding: 4px 0; justify-self: start; }
 .newcoord svg { width: 14px; height: 14px; }

@@ -790,6 +790,8 @@ declare module 'orca' {
      * they all fit in memory (nothing starts when they do not). One outcome per lead.
      */
     'sidebar.restoreLeads': { input: { dispatchIds: string[] }; output: { ok: boolean; error?: string; outcomes: RestoreOutcome[] } }
+    /** Puts the lead in `pane` under the lead in `umbrella` (src/umbrella.ts linkPanes), or takes it out from under its umbrella when `umbrella` is absent. */
+    'sidebar.umbrella': { input: { pane: string; umbrella?: string }; output: { ok: boolean; error?: string } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean } }
     /** Removes a worktree after re-checking that it is clean and its PR merged. */

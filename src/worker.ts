@@ -39,7 +39,7 @@ import { completeSelection, continueHandover, handoverPrompt, handoverStatus, re
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
 import { findLostLeads, markRestored, ownRestored, placeAll, readLeads, readRecoveredLeads, rememberLeads, restoreFits, restoreLead, writeLeads, type FoundLead, type LeadLedger } from './lost-leads.ts'
-import { liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
+import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
 import { readFootprint, readProcs, startedGroups } from './started.ts'
@@ -1682,6 +1682,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (host) hostPoller?.probeSoon(host)
     }
     return result
+  })
+  // The sidebar menu's Put under… and Remove from…: a lead's umbrella link (src/umbrella.ts), written by pane.
+  orca.panels.handle('sidebar.umbrella', ({ pane, umbrella }) => {
+    const ctx = { rows: allRows, dispatchIdOf: lineage.dispatchIdOf, ledger: readLeads() }
+    const result = umbrella ? linkPanes(UMBRELLAS_FILE, pane, umbrella, ctx) : unlinkPane(UMBRELLAS_FILE, pane, ctx)
+    if (result.ok) refreshSoon()
+    return result.ok ? { ok: true } : result
   })
   // ---------- restoring leads Orca abandoned in a restart ----------
   /**

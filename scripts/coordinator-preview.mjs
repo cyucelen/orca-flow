@@ -89,8 +89,37 @@ const lostFixture = { ...fixture, coordinators: [lostCoord('acme', acmeMain), lo
 const sleepy = (pane, title, resumeId) => row('folder:acme', agent(pane, 'claude', title, { live: false, state: 'done', terminal: null, coordinator: 'acme', dispatch: 'open', model: { source: 'seen', name: 'Opus 5.5' }, summary: { title, goal: '', since: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: 1 } }), { repo: 'acme', path: '/fixture/acme', folderOf: 'acme', branch: null, main: true, liveTerminals: 0, lastActivityAt: T - 3 * 60 * MIN, ...(resumeId ? { resumeId } : {}) })
 const under = (pane, lead, title) => row(`flow:${pane}`, agent(pane, 'codex', title, { coordinator: 'acme', leadPane: lead, parentPane: lead, dispatch: 'open', model: { source: 'seen', name: 'GPT-6.2-Astra' } }), { repo: 'acme', lastActivityAt: T - 4 * MIN })
 const asleepFixture = { ...lostFixture, rows: [...lostFixture.rows, sleepy('sleep-id', 'Sleeping lead with a saved id', 'provider-sleep-id'), under('w-id', 'sleep-id', 'Worker under the resumable lead'), sleepy('sleep-noid', 'Sleeping lead without an id'), under('w-noid', 'sleep-noid', 'Worker under the id-less lead')] }
+// ?umbrella=1: the Breitner case. A triage lead in the coordinator's folder asked for worktrees; the coordinator started three
+// build leads, linked under it (umbrellaPane): BOU-4354 and BOU-4286 with workers, BOU-4286's worker and BOU-4225 waiting on you.
+// Right-click a lead for Put under… / Remove from…; the fixture applies it (sidebar.umbrella below), so the tree moves as it would.
+const sum = (title, role, askText) => ({ title, about: '', glance: askText ?? '', goal: '', since: '', needs: askText ? { type: 'decision', ask: askText, options: [] } : { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role, updatedAt: 1 })
+const bm = { source: 'seen', name: 'Opus 5.5' }
+const mk = (pane, title, role, extra = {}) => agent(pane, 'claude', title, { coordinator: 'acme', dispatch: 'open', model: bm, summary: sum(title, role, extra.ask), ...(extra.state ? { state: extra.state } : {}), ...(extra.lead ? { leadPane: extra.lead, parentPane: extra.lead } : {}), ...(extra.umbrella ? { umbrellaPane: extra.umbrella } : {}) })
+const triage = mk('triage', 'Breitner print feedback triage', 'lead')
+const b4354 = mk('b4354', 'BOU-4354 Print margins on shift PDFs', 'lead', { umbrella: 'triage' })
+const b4286 = mk('b4286', 'BOU-4286 Rename the print legend', 'lead', { umbrella: 'triage' })
+const b4225 = mk('b4225', 'BOU-4225 Landscape export', 'lead', { umbrella: 'triage', state: 'waiting', ask: 'Ship the PDF fix before the export?' })
+const w4354 = mk('w4354', 'Check margins on A4 and Letter', 'worker', { lead: 'b4354' })
+const w4286 = mk('w4286', 'Which legend wording?', 'worker', { lead: 'b4286', state: 'waiting', ask: 'Use "Schicht" or "Dienst" in the legend?' })
+const wrow = (id, a, extra = {}) => row(id, a, { repo: 'acme', path: '/fixture/acme-' + id, lastActivityAt: T - 4 * MIN, ...extra })
+const umbrellaCoord = lostCoord('acme', mk('acme-main', 'Acme coordination', 'coordinator'))
+const umbrellaFixture = { ...fixture, coordinators: [umbrellaCoord, { ...umbrellaCoord, key: 'orca-flow', name: 'orca-flow', workspaceId: 'folder:orca-flow', session: null, sessions: { version: 1, current: null, members: [] }, members: [] }], rows: [
+  row('folder:acme', triage, { repo: 'acme', path: '/fixture/acme', folderOf: 'acme', branch: null, main: true, createdAt: 1, lastActivityAt: T - 6 * MIN }),
+  wrow('wt:4354', b4354, { branch: 'BOU-4354', createdAt: 2, pr: { number: 812, url: 'https://example.invalid/pull/812', state: 'open', checks: 'pending' }, linearIssue: 'BOU-4354' }),
+  { ...wrow('wt:4354', w4354, { branch: 'BOU-4354', createdAt: 2 }) },
+  wrow('wt:4286', b4286, { branch: 'BOU-4286', createdAt: 3, linearIssue: 'BOU-4286' }),
+  wrow('wt:4286', w4286, { branch: 'BOU-4286', createdAt: 3 }),
+  wrow('wt:4225', b4225, { branch: 'BOU-4225', createdAt: 4, linearIssue: 'BOU-4225' })
+] }
+const LIGHT = { '--orca-background': '#f7f7f9', '--orca-foreground': '#1c1c20', '--orca-muted-foreground': '#5f5f69', '--orca-border': '#e1e1e7', '--orca-accent': '#ececf0' }
+// ?w=340 narrows the page to a sidebar's width (Chrome's windows are wider; crop the shot); ?theme=light draws Orca's light colors; ?fold=1 folds the umbrella lead's builds once drawn (?umbrella=1).
 const bridge = `<script>
-const fixture = new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
+if (new URLSearchParams(location.search).get('theme') === 'light') { document.documentElement.classList.add('light'); for (const [k, v] of Object.entries(${JSON.stringify(LIGHT)})) document.documentElement.style.setProperty(k, v); }
+if (new URLSearchParams(location.search).has('w')) document.documentElement.style.width = new URLSearchParams(location.search).get('w') + 'px';
+// ?menu=<pane> right-clicks that agent's row, and &item=<text> then clicks the menu item with that text (e.g. menu=b4225&item=Put under).
+if (new URLSearchParams(location.search).has('menu')) { const q = new URLSearchParams(location.search); const t = setInterval(() => { const r = document.querySelector('[data-menu="agent:' + q.get('menu') + '"]'); if (!r) return; clearInterval(t); const b = r.getBoundingClientRect(); r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: b.left + 90, clientY: b.top + 10 })); if (q.has('item')) setTimeout(() => [...document.querySelectorAll('.ctx [data-i]')].find((i) => i.textContent.includes(q.get('item')))?.click(), 300); }, 100); }
+if (new URLSearchParams(location.search).has('fold')) { const t = setInterval(() => { const b = document.querySelector('[data-fold^="umbrella:"]'); if (b) { clearInterval(t); b.click(); } }, 100); }
+const fixture = new URLSearchParams(location.search).has('umbrella') ? ${JSON.stringify(umbrellaFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
 // ?lost=asleep: their coordinators are asleep (no sender), so a lost lead cannot restore yet.
 if (new URLSearchParams(location.search).get('lost') === 'asleep') fixture.lostLeads = fixture.lostLeads.map((l) => ({ ...l, sender: null }));
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
@@ -128,6 +157,13 @@ window.orca = { plugin: {
    const m={id:'first-member',workspaceId:'folder:'+data.key,orcaSession:a.orcaSession,agentType:a.agentType,title:a.title,paneKey:a.paneKey,terminals:[a.terminal],agent:a,lastAgent:a};
    c.session=a;c.workspaceId=m.workspaceId;c.members=[m];c.sessions={version:1,current:m.id,members:[m]};firstPending=false;
    listeners.get('sidebar.changed')?.(structuredClone(fixture));return {ok:true,kind:'started'};
+  }
+  if(name==='sidebar.umbrella') {
+   // Synthetic link and unlink on the fixture's own agents (the worker refuses self and loops; the menu never offers them).
+   const a=fixture.rows.flatMap(r=>r.agents).find(a=>a.paneKey===data.pane);
+   if(!a) return {ok:false,error:'That lead is not open.'};
+   if(data.umbrella) a.umbrellaPane=data.umbrella; else delete a.umbrellaPane;
+   listeners.get('sidebar.changed')?.(structuredClone(fixture));return {ok:true};
   }
   if(name==='sidebar.restoreLeads') {
    // Synthetic Restore: each lead comes back after a moment; the fixture's own leads only.
