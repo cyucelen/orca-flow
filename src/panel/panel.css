@@ -528,7 +528,7 @@ button.item.coord { padding: 5px 6px; }
 .rstatus.sleeping { color: var(--faint); }
 /* A lead running without its coordinator link (view.ts unlinkedMark): quiet while it relinks on its own, warn when someone must act. */
 .rstatus.unlinked { color: var(--muted); }
-.rstatus.unlinked.warn { color: var(--warn); }
+.rstatus.unlinked.warn { color: var(--warn); max-width: min(180px, 100%); }
 .btn .rstatus { color: inherit; font-size: inherit; max-width: none; }
 
 /* Linear: pinned under Up next (.attention) and Bots, above Analytics. The tree scrolls above it; open, it
