@@ -38,7 +38,7 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
-import { classifyUnlinked, factOf, findLostLeads, ledgerEntryOf, linkLedger, linkState, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1034,6 +1034,8 @@ export function lostLeadsOf(found: FoundLead[], ctx: Parameters<typeof placeAll>
 const linkFacts = new Map<string, { fact: DispatchFact | null; at: number }>()
 const runTasks = new Map<string, { tasks: TaskFact[]; at: number }>()
 const relinks = new Map<string, RelinkMemory>()
+/** The unlinked leads of the last scan, by pane: what Reattach acts on. */
+let lastUnlinked = new Map<string, UnlinkedLead>()
 let linkLoading = false
 /** What Orca said about an unlinked lead's dispatch and its run's tasks is read again after this. */
 const LINK_FACT_MS = 60_000
@@ -1243,6 +1245,7 @@ export async function snapshot(
       live: lineage.paneOf, runs: lineage.runs ?? [], ledger: ledgerNow, coordinators: onDisk, memory: relinks, nameOf: (key) => nameOfCoordinator({ coordinators }, key)
     })
     for (const u of unlinked) if (u.decision.relink) startRelink(orca, u, onLineage)
+    lastUnlinked = new Map(unlinked.map((u) => [u.agent.paneKey, u]))
     const marked = withUnlinked(modeled, unlinked)
     // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
     const remembered = rememberOwners(marked, owners)
@@ -1821,7 +1824,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     // A lead whose coordinator has no live session cannot be restored yet: its coordinator opens first.
     const asleep = found.filter((l) => !l.sender)
     for (const l of asleep) outcomes.push({ dispatchId: l.dispatchId, ok: false, code: 'asleep', coordinator: l.coordinator, error: `Open ${nameOfCoordinator(snap, l.coordinator)} first: Restore sends from the coordinator that runs this lead. Nothing was sent.` })
-    const ready = found.filter((l) => l.sender)
+    // A lead whose task moved on is the user's to Reattach, never Restore's.
+    for (const l of found.filter((l) => l.movedOn && l.sender)) outcomes.push({ dispatchId: l.dispatchId, ok: false, code: 'failed', error: `Not restored: ${l.movedOn!.detail}. Reattach it instead, or leave it to its coordinator. Nothing was sent.` })
+    const ready = found.filter((l) => l.sender && !l.movedOn)
     const fits = restoreFits(snap.capacity, ready.length)
     if (!fits.ok) return { ok: false, error: fits.error, outcomes: [...outcomes, ...ready.map((l) => ({ dispatchId: l.dispatchId, ok: false, code: 'capacity' as const, error: fits.error }))] }
     for (const l of ready) {
@@ -1857,6 +1862,48 @@ export default function activate(orca: OrcaWorkerApi): void {
     refreshSoon()
     return { ok: true }
   })
+  /**
+   * Reattach (the user's click on a lead whose task moved on): mails its dead dispatch from its
+   * coordinator as Relink does (follow_up into the terminal it runs in; reopened if it runs nowhere),
+   * so it continues as a new task in that run. Its old task stays as it is. Then the ledger, and a
+   * note to the coordinator that two agents now hold that work (sendReattachNote).
+   */
+  const reattaching = new Set<string>()
+  orca.panels.handle('sidebar.reattachLead', ({ pane, dispatchId }) => exclusive(reattaching, pane ?? dispatchId ?? '', async (): Promise<{ ok: boolean; error?: string; warnings?: string[] }> => {
+    const snap = latest?.source === 'cli' ? latest : await refresh()
+    const u = pane ? lastUnlinked.get(pane) : undefined
+    const l = !u && dispatchId ? snap.lostLeads?.find((x) => x.dispatchId === dispatchId) : undefined
+    const moved = u?.movedOn ?? l?.movedOn ?? null
+    const coordinator = u?.entry.coordinator ?? l?.coordinator ?? 'you'
+    const coordinatorName = nameOfCoordinator(snap, coordinator)
+    if (!u && !l) return { ok: false, error: 'It is no longer listed as unlinked or lost. Nothing was sent.' }
+    const plan = reattachPlan({ movedOn: moved, sender: u?.sender ?? l?.sender ?? null, memory: u ? relinks.get(u.key) : null, coordinatorName })
+    if (!plan.ok) return { ok: false, error: `Can't reattach: ${plan.why}. Nothing was sent.` }
+    if (l && !restoreFits(snap.capacity, 1).ok) return { ok: false, error: (restoreFits(snap.capacity, 1) as { error: string }).error }
+    const target = u
+      ? { dispatchId: u.entry.dispatchId, runId: u.fact.runId ?? u.entry.runId, taskId: u.fact.taskId ?? u.entry.taskId, coordinator, agentType: u.entry.agentType, terminal: u.agent.terminal }
+      : { dispatchId: l!.dispatchId, runId: l!.runId, taskId: l!.taskId, coordinator, agentType: l!.agentType, terminal: null }
+    const o = await relinkLead(run, target, plan.sender, coordinatorName, { reattach: moved! })
+    if (o.restored) {
+      if (u) recordRelink(orca, u, o.restored)
+      else {
+        restoredHere.add(l!.dispatchId)
+        try { writeLeads(markRestored(readLeads(), l!, o.restored.dispatchId)) } catch (e) { orca.log(`recording reattached lead ${l!.dispatchId} failed: ${(e as Error).message}`) }
+      }
+    }
+    lineageAt = 0
+    lostAt = 0
+    refreshSoon()
+    if (!o.ok || !o.restored) {
+      if (u && o.code === 'unbound') relinks.set(u.key, { failures: (relinks.get(u.key)?.failures ?? 0) + 1, at: Date.now(), sender: plan.sender, code: 'consumer_fenced', error: o.error ?? '' })
+      return { ok: false, error: o.error ?? 'Orca refused it.', ...(o.warnings?.length ? { warnings: o.warnings } : {}) }
+    }
+    const note = reattachNote({ title: u?.entry.title ?? l!.title, newTask: o.restored.taskId, oldTask: target.taskId, movedOn: moved! })
+    const told = await sendReattachNote(run, note, { leadTerminal: o.restored.terminal, sender: plan.sender, runId: target.runId })
+    const warnings = [...(o.warnings ?? []), ...(told ? [told] : [])]
+    orca.log(`reattached lead ${target.dispatchId} as ${o.restored.dispatchId}${warnings.length ? ` (${warnings.join(' ')})` : ''}`)
+    return { ok: true, ...(warnings.length ? { warnings } : {}) }
+  }, () => ({ ok: false, error: 'This lead is already being reattached.' })))
   orca.panels.handle('sidebar.removeWorktree', async ({ workspaceId, force }) => {
     const refused = refusedRemote(workspaceId)
     if (refused) return { removed: false, reason: refused }

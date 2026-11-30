@@ -322,8 +322,8 @@ export const genericTitle = (title: string | null | undefined, agent: string | n
  * Reads Orca for lost leads: every recent run's retained workers and the ledger's leads in it, each
  * candidate's full record (lostCause: lost in a restart, stopped or closed, within the window), and
  * the run's newer workers in the candidate's workspace, to leave out a lead some follow-up already
- * continued (Restore, Relink, or its coordinator mailing it), and its tasks, to leave out one whose
- * task moved on (movedOn). Titles: the ledger's, else the recovery file's, else the task's.
+ * continued (Restore, Relink, or its coordinator mailing it), and its tasks, to mark one whose task
+ * moved on (movedOn: no Restore for it, only the user's Reattach). Titles: the ledger's, else the recovery file's, else the task's.
  */
 export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map<string, RecoveredLead> = new Map(), now = Date.now()): Promise<FoundLead[]> {
   const runs: { id: string }[] = (await run(['orchestration', 'run-list', '--limit', '30', '--full']))?.runs ?? []
@@ -383,7 +383,9 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
     const tasks: { id?: string; title?: string; status?: string; dispatchId?: string | null }[] = (await run(['orchestration', 'task-list', '--run', r.id]).catch(() => null))?.tasks ?? []
     for (const [id, s] of lost) {
       const t = tasks.find((t) => t.id === s.dispatch?.taskId)
-      if (movedOn(t?.id ? { ...t, id: t.id } : null, id, { stage: s.worker?.stage ?? null })) continue
+      // Its task moved on (retried, settled by someone else): shown for the user's Reattach, never offered for Restore.
+      const latestOfTask = s.dispatch?.taskId ? (await run(['orchestration', 'dispatch-show', '--task', s.dispatch.taskId, '--full']).catch(() => null))?.dispatch?.id ?? null : null
+      const moved = movedOn(t?.id ? { ...t, id: t.id } : null, id, { stage: s.worker?.stage ?? null, latestOfTask })
       const kept = ledger[id]
       const pane = s.dispatch?.assigneePaneKey ?? kept?.paneKey ?? null
       const saved = pane ? recovered.get(pane) : undefined
@@ -394,7 +396,7 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
       found.push({
         dispatchId: id, runId: s.dispatch?.runId ?? r.id, taskId: s.dispatch?.taskId ?? '', title, agentType, worktreeId,
         path: worktreeId.split('::')[1] ?? kept?.path ?? null, lostAt: Date.parse(s.worker?.updatedAt ?? '') || now,
-        paneKey: pane, orcaSession: kept?.orcaSession ?? saved?.orcaSession ?? null, cause: causes.get(id) ?? 'restart',
+        paneKey: pane, orcaSession: kept?.orcaSession ?? saved?.orcaSession ?? null, cause: causes.get(id) ?? 'restart', ...(moved ? { movedOn: moved } : {}),
         ...(kept?.conversation ? { conversation: kept.conversation } : {})
       })
     }
@@ -634,7 +636,8 @@ export function linkState(fact: DispatchFact | null | undefined, terminal: strin
 
 /** The fields of a `task-list` row Relink reads (the concise listing says `dispatchId`, the full one `dispatch_id`). */
 export type TaskFact = { id: string; status?: string; dispatchId?: string | null; dispatch_id?: string | null }
-export type MovedOn = { why: 'settled' | 'retried'; detail: string }
+/** How a task moved on: `short` for the row ("task retried"), `detail` for a sentence, `newer` the dispatch it was retried as. */
+export type MovedOn = { why: 'settled' | 'retried'; short: string; detail: string; newer?: string; status?: string }
 const SETTLED_TASK = new Set(['completed', 'succeeded', 'failed', 'cancelled', 'canceled'])
 
 /**
@@ -648,12 +651,12 @@ const SETTLED_TASK = new Set(['completed', 'succeeded', 'failed', 'cancelled', '
  * Both moved-on cases mean no relink for now: the coordinator decides.
  */
 export function movedOn(task: TaskFact | null | undefined, dispatchId: string, dead: Pick<DispatchFact, 'stage' | 'latestOfTask'> | null = null): MovedOn | null {
+  const retried = (id: string): MovedOn => ({ why: 'retried', short: 'task retried', detail: `its task was retried under another agent (${id})`, newer: id })
   const newer = task?.dispatchId ?? task?.dispatch_id ?? null
-  if (newer && newer !== dispatchId) return { why: 'retried', detail: `its task was dispatched again (${newer})` }
-  if (dead?.latestOfTask && dead.latestOfTask !== dispatchId) return { why: 'retried', detail: `its task was dispatched again (${dead.latestOfTask})` }
-  if (task && SETTLED_TASK.has(task.status ?? '')) return { why: 'settled', detail: `its task is ${task.status}` }
-  if (dead?.stage === 'settled') return { why: 'settled', detail: 'its task was settled by its own report' }
-  return null
+  if (newer && newer !== dispatchId) return retried(newer)
+  if (dead?.latestOfTask && dead.latestOfTask !== dispatchId) return retried(dead.latestOfTask)
+  const status = task && SETTLED_TASK.has(task.status ?? '') ? (task.status === 'succeeded' ? 'completed' : task.status === 'canceled' ? 'cancelled' : task.status!) : dead?.stage === 'settled' ? 'completed' : null
+  return status ? { why: 'settled', short: `task ${status}`, detail: `its task was ${status}`, status } : null
 }
 
 /** Why an unlinked lead is not relinked now. */
@@ -690,9 +693,9 @@ export function unlinkedWords(reason: UnlinkedReason, ctx: { coordinator: string
   switch (reason) {
     case 'busy': return { label: 'Unlinked · relinks when idle', detail: `${lost} The sidebar relinks it as soon as its turn is over.` }
     case 'relinking': return { label: 'Relinking…', detail: `${lost} The sidebar is relinking it now.` }
-    case 'asleep': return { label: 'Unlinked · coordinator asleep', detail: `${lost} ${ctx.coordinator} is asleep: open it, and the sidebar relinks this lead once it is idle.` }
-    case 'fenced': return { label: 'Unlinked · coordinator lost its run', detail: `${lost} ${ctx.coordinator} no longer holds this lead's run. In ${ctx.coordinator}, run \`orca-flow resume\` to take it back; the sidebar then relinks this lead.` }
-    case 'moved_on': return { label: 'Unlinked · task moved on', detail: `${lost} It is not relinked: ${ctx.movedOn?.detail ?? 'its task moved on'}. ${ctx.coordinator} decides what happens to it.` }
+    case 'asleep': return { label: 'Unlinked · open coordinator', detail: `${lost} ${ctx.coordinator} is asleep: open it, and the sidebar relinks this lead once it is idle.` }
+    case 'fenced': return { label: 'Unlinked · run lost', detail: `${lost} ${ctx.coordinator} no longer holds this lead's run. In ${ctx.coordinator}, run \`orca-flow resume\` to take it back; the sidebar then relinks this lead.` }
+    case 'moved_on': return { label: `Unlinked · ${ctx.movedOn?.short ?? 'task moved on'}`, detail: `${lost} It is not relinked on its own: ${ctx.movedOn?.detail ?? 'its task moved on'}. Reattach continues it as a new task in ${ctx.coordinator}'s run (the earlier task stays as it is); or leave it to ${ctx.coordinator}.` }
     case 'elsewhere': return { label: 'Unlinked · runs twice', detail: `${lost} Its link is held by another terminal running the same conversation: close one of the two.` }
     case 'failed': return { label: 'Unlinked · relink failed', detail: `${lost} The last relink failed: ${ctx.error || 'Orca refused it'}. The sidebar tries again later.` }
     case 'not_running': return { label: 'Unlinked', detail: `${lost} It is not running: Resume or Restore reopens it with its link.` }
@@ -724,8 +727,9 @@ export type RelinkTarget = { dispatchId: string; runId: string; taskId: string; 
  * reported as `elsewhere` with what Orca started. Without, it runs nowhere and Orca reopens it.
  * Then keeps the new dispatch open (a lead) and marks the old task continued; those two are best effort.
  */
-export async function relinkLead(run: Run, lead: RelinkTarget, from: string, coordinatorName = lead.coordinator): Promise<RestoreOutcome> {
-  const [subject, body] = lead.terminal ? [RELINK_SUBJECT, RELINK_BODY] : [REOPEN_SUBJECT, REOPEN_BODY]
+export async function relinkLead(run: Run, lead: RelinkTarget, from: string, coordinatorName = lead.coordinator, opts: { reattach?: MovedOn } = {}): Promise<RestoreOutcome> {
+  const [subject, base] = lead.terminal ? [RELINK_SUBJECT, RELINK_BODY] : [REOPEN_SUBJECT, REOPEN_BODY]
+  const body = opts.reattach ? `${base} ${reattachLeadNote(opts.reattach)}` : base
   let receipt: any
   try {
     receipt = await run(['orchestration', 'send', '--from', from, '--to', `dispatch:${lead.dispatchId}`, '--type', 'dispatch', '--subject', subject, '--body', body], { timeoutMs: 120_000 })
@@ -738,7 +742,8 @@ export async function relinkLead(run: Run, lead: RelinkTarget, from: string, coo
   if (!restored) return { dispatchId: lead.dispatchId, ok: false, code: 'failed', error: `Orca did not bind a new dispatch (delivery: ${receipt?.delivery ?? 'unknown'}).` }
   const warnings: string[] = []
   try { await run(['orchestration', 'worker-keep-open', '--dispatch', restored.dispatchId]) } catch (e) { warnings.push(`It was not kept open: ${(e as Error).message}`) }
-  try {
+  // A reattached lead's old task was retried or settled by someone else: it stays as it is.
+  if (!opts.reattach) try {
     await run(['orchestration', 'task-update', '--from', from, '--id', lead.taskId, '--status', 'failed', '--result', `Continued as ${restored.taskId} (dispatch ${restored.dispatchId}) after its link was lost.`])
   } catch (e) { warnings.push(`Its old task ${lead.taskId} keeps its status: ${(e as Error).message}`) }
   if (restored.delivery === 'started_fresh') return { dispatchId: lead.dispatchId, ok: false, code: 'fresh', restored, warnings, error: `Orca could not reopen its conversation: it started a fresh ${lead.agentType ?? 'agent'} lead with the note and a summary of the earlier work.` }
@@ -785,8 +790,52 @@ export function classifyUnlinked(candidates: UnlinkedCandidate[], ctx: { facts: 
     const memory = ctx.memory.get(c.key)
     const decision = relinkDecision({ running: true, idle: c.agent.state === 'done', link, movedOn: moved, sender, memory }, ctx.now)
     const reason: UnlinkedReason = decision.relink ? 'relinking' : decision.reason
-    const words = unlinkedWords(reason, { coordinator: ctx.nameOf(c.entry.coordinator), error: memory?.error, movedOn: moved })
-    out.push({ ...c, fact, link, movedOn: moved, sender, decision, unlinked: { reason, ...words, dispatchId: c.entry.dispatchId } })
+    const name = ctx.nameOf(c.entry.coordinator)
+    const words = unlinkedWords(reason, { coordinator: name, error: memory?.error, movedOn: moved })
+    const reattach = reason === 'moved_on' ? reattachPlan({ movedOn: moved, sender, memory, coordinatorName: name }) : null
+    out.push({ ...c, fact, link, movedOn: moved, sender, decision, unlinked: { reason, ...words, dispatchId: c.entry.dispatchId, ...(reattach ? { reattach: reattach.ok ? { ok: true } : { why: reattach.why } } : {}) } })
   }
   return out
+}
+
+// ---------- reattach: the user brings back a lead whose task moved on ----------
+
+/**
+ * Pure: whether Reattach can run for a lead whose task moved on, or why not in words: its
+ * coordinator has no live session, or (as its last attempt said) no longer holds its run.
+ */
+export function reattachPlan(input: { movedOn: MovedOn | null; sender: string | null; memory?: RelinkMemory | null; coordinatorName: string }): { ok: true; sender: string } | { ok: false; why: string } {
+  if (!input.movedOn) return { ok: false, why: 'its task did not move on: the sidebar relinks it on its own' }
+  if (!input.sender) return { ok: false, why: `${input.coordinatorName} is asleep: open it first` }
+  if (input.memory?.code === 'consumer_fenced' && input.memory.sender === input.sender) return { ok: false, why: `${input.coordinatorName} no longer holds its run: run \`orca-flow resume\` there first` }
+  return { ok: true, sender: input.sender }
+}
+
+/** What the reattached lead is told about its earlier task, after the relink or reopen note. */
+export const reattachLeadNote = (m: MovedOn) =>
+  `The user reattached you: ${m.detail.replace(/^its task/, 'your earlier task')}, so you continue as a new task, and your coordinator decides with the user which one continues.`
+
+/** Pure: the status note to the coordinator after a Reattach, so it knows two agents now hold that work. */
+export function reattachNote(input: { title: string; newTask: string; oldTask: string; movedOn: MovedOn }): { subject: string; body: string } {
+  const was = input.movedOn.why === 'retried' ? `retried as ${input.movedOn.newer ?? 'another dispatch'}` : input.movedOn.status ?? 'settled'
+  return { subject: `Lead reattached: ${input.title}`, body: `${input.title} was reattached by the user as ${input.newTask}. Its earlier task ${input.oldTask} was ${was}; both now exist, decide with the user which continues.` }
+}
+
+/**
+ * Tells the coordinator about a Reattach. It goes from the reattached lead's new dispatch with no
+ * recipient: Orca delivers that to the dispatch's creator, the coordinator terminal that mailed it,
+ * as unhandled mail its `check` shows (mail `--to run:<id>` from a worker lands handled, and from the
+ * coordinator to its own run is mail to itself). Falls back to `--to run:<id>` from the coordinator.
+ * Null when sent; else why not, as a warning.
+ */
+export async function sendReattachNote(run: Run, note: { subject: string; body: string }, route: { leadTerminal: string; sender: string; runId: string }): Promise<string | null> {
+  try {
+    await run(['orchestration', 'send', '--from', route.leadTerminal, '--type', 'status', '--subject', note.subject, '--body', note.body])
+    return null
+  } catch (first) {
+    try {
+      await run(['orchestration', 'send', '--from', route.sender, '--to', `run:${route.runId}`, '--type', 'status', '--subject', note.subject, '--body', note.body])
+      return null
+    } catch (e) { return `Its coordinator was not told: ${(first as Error).message}; ${(e as Error).message}` }
+  }
 }

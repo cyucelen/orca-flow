@@ -382,6 +382,8 @@ export type LostLead = {
   sender: string | null
   /** How it was lost: Orca's restart (the default), a worker-stop, or its terminal closed. */
   cause?: 'restart' | 'stopped' | 'closed'
+  /** Its task moved on (retried or settled by someone else): no Restore, only the user's Reattach. */
+  movedOn?: { why: 'settled' | 'retried'; short: string; detail: string; newer?: string; status?: string }
 }
 
 /**
@@ -395,6 +397,8 @@ export type Unlinked = {
   detail: string
   /** The dead dispatch it last ran under. */
   dispatchId: string
+  /** Its task moved on: Reattach (the user's click) can run, or why not. */
+  reattach?: { ok: true } | { why: string }
 }
 
 /** One lead's Restore: the new terminal and dispatch, or why it did not come back. */
@@ -812,6 +816,12 @@ declare module 'orca' {
     /** Puts the lead in `pane` under the lead in `umbrella` (src/umbrella.ts linkPanes), or takes it out from under its umbrella when `umbrella` is absent. */
     'sidebar.umbrella': { input: { pane: string; umbrella?: string }; output: { ok: boolean; error?: string } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
+    /**
+     * Reattaches a lead whose task moved on (src/lost-leads.ts reattachPlan): a running unlinked lead by
+     * its pane, or a lost one by its dispatch. Mails its dead dispatch from its coordinator, leaves the
+     * old task as it is, and tells the coordinator.
+     */
+    'sidebar.reattachLead': { input: { pane?: string; dispatchId?: string }; output: { ok: boolean; error?: string; warnings?: string[] } }
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean; /** Resumed, but without its coordinator link: why. */ note?: string } }
     /** Removes a worktree after re-checking that it is clean and its PR merged. */
     'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean } }
