@@ -1,6 +1,6 @@
-// Umbrella leads (src/umbrella.ts), on the case that asked for them: the "Breitner print feedback
+// Umbrella leads (src/umbrella.ts), on the case that asked for them: the "Northwind print feedback
 // triage" lead, running in the acme coordinator's folder, asked for worktrees, and the coordinator
-// started three build leads (BOU-4354, BOU-4286, BOU-4225). Linked, unlinked, refused, followed
+// started three build leads (ACME-4354, ACME-4286, ACME-4225). Linked, unlinked, refused, followed
 // through Restore, dangling, and carried on the snapshot's agents (AgentInfo.umbrellaPane).
 import { assert, test } from 'orca/testing'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -17,10 +17,10 @@ const row = (name: string, agents: AgentInfo[], over: Partial<WorkspaceRow> = {}
 
 /** The acme folder holds the triage lead; each build lead has its own worktree. */
 const ROWS = [
-  row('acme', [agent('coord', { dispatch: null }), agent('triage', { title: 'Breitner print feedback triage' })], { path: '/c/acme' }),
-  row('bou-4354', [agent('b4354', { title: 'BOU-4354 print margins' })], { pr: { number: 6400, url: 'https://x/6400', state: 'open', checks: 'pending' } }),
-  row('bou-4286', [agent('b4286', { title: 'BOU-4286 logo size', state: 'waiting' })]),
-  row('bou-4225', [agent('b4225', { title: 'BOU-4225 footer', live: false })])
+  row('acme', [agent('coord', { dispatch: null }), agent('triage', { title: 'Northwind print feedback triage' })], { path: '/c/acme' }),
+  row('acme-4354', [agent('b4354', { title: 'ACME-4354 print margins' })], { pr: { number: 6400, url: 'https://x/6400', state: 'open', checks: 'pending' } }),
+  row('acme-4286', [agent('b4286', { title: 'ACME-4286 logo size', state: 'waiting' })]),
+  row('acme-4225', [agent('b4225', { title: 'ACME-4225 footer', live: false })])
 ]
 const DISPATCH = new Map([['triage', 'ctx_triage'], ['b4354', 'ctx_4354'], ['b4286', 'ctx_4286'], ['b4225', 'ctx_4225']])
 const d = (dispatch: string) => ({ dispatch, session: null })
@@ -78,10 +78,10 @@ test('the snapshot nests each live build lead under its live umbrella; Up next r
 
 test('a link survives Restore: both leads are found under their new dispatches along the restoredAs chain', () => {
   const store = linked()
-  // The triage lead was restored twice, BOU-4354 once; each came back in a new pane under a new dispatch.
+  // The triage lead was restored twice, ACME-4354 once; each came back in a new pane under a new dispatch.
   const ledger = { ctx_triage: { restoredAs: 'ctx_t2' }, ctx_t2: { restoredAs: 'ctx_t3' }, ctx_4354: { restoredAs: 'ctx_4354b' } } as unknown as LeadLedger
   assert.equal(currentDispatch('ctx_triage', ledger), 'ctx_t3')
-  const rows = [row('acme', [agent('triage-new', { orcaSession: 's-triage' })]), row('bou-4354', [agent('b4354-new', { orcaSession: 's-b4354' })])]
+  const rows = [row('acme', [agent('triage-new', { orcaSession: 's-triage' })]), row('acme-4354', [agent('b4354-new', { orcaSession: 's-b4354' })])]
   const dispatchIdOf = new Map([['triage-new', 'ctx_t3'], ['b4354-new', 'ctx_4354b']])
   assert.equal(withUmbrellas(rows, store, dispatchIdOf, ledger)[1].agents[0].umbrellaPane, 'triage-new')
   // A loop in the ledger itself does not hang.
@@ -91,8 +91,8 @@ test('a link survives Restore: both leads are found under their new dispatches a
 test('the sidebar rolls links forward to the live dispatch and session, dates them, and forgets old ones', () => {
   const store = linked()
   const ledger = { ctx_triage: { restoredAs: 'ctx_t2' } } as unknown as LeadLedger
-  // The triage lead was restored (ledger); BOU-4354 was continued by its coordinator's mail (same session, new dispatch).
-  const rows = [row('acme', [agent('triage', { orcaSession: 's-triage' })]), row('bou-4354', [agent('b4354', { orcaSession: 's-4354' })])]
+  // The triage lead was restored (ledger); ACME-4354 was continued by its coordinator's mail (same session, new dispatch).
+  const rows = [row('acme', [agent('triage', { orcaSession: 's-triage' })]), row('acme-4354', [agent('b4354', { orcaSession: 's-4354' })])]
   const first = refreshUmbrellas(store, liveLeadsOf(rows, new Map([['triage', 'ctx_t2'], ['b4354', 'ctx_4354']])), ledger, '2026-12-01')!
   assert.deepEqual(first.links.ctx_4354, { child: { dispatch: 'ctx_4354', session: 's-4354' }, umbrella: { dispatch: 'ctx_t2', session: 's-triage' }, by: 'dispatch', at: '2026-11-30T11:00:00.000Z', seen: '2026-12-01' })
   assert.deepEqual(first.links.ctx_4286.umbrella, { dispatch: 'ctx_t2', session: 's-triage' }, 'a closed child still follows its umbrella forward')
@@ -171,8 +171,8 @@ test('the sidebar links and unlinks by pane', () => {
 })
 
 test('describeLead: an open lead from its row, a closed one from the lead ledger', () => {
-  assert.deepEqual(describeLead(d('ctx_4354'), ROWS, DISPATCH, {}), { dispatch: 'ctx_4354', title: 'BOU-4354 print margins', state: 'working', pane: 'b4354', worktree: 'mono/bou-4354', pr: { number: 6400, url: 'https://x/6400', state: 'open', checks: 'pending' } })
-  const ledger = { ctx_4225: { title: 'BOU-4225 footer', path: '/w/mono/bou-4225' } } as unknown as LeadLedger
-  assert.deepEqual(describeLead(d('ctx_4225'), ROWS, DISPATCH, ledger), { dispatch: 'ctx_4225', title: 'BOU-4225 footer', state: 'closed', pane: null, worktree: 'mono/bou-4225', pr: null })
+  assert.deepEqual(describeLead(d('ctx_4354'), ROWS, DISPATCH, {}), { dispatch: 'ctx_4354', title: 'ACME-4354 print margins', state: 'working', pane: 'b4354', worktree: 'mono/acme-4354', pr: { number: 6400, url: 'https://x/6400', state: 'open', checks: 'pending' } })
+  const ledger = { ctx_4225: { title: 'ACME-4225 footer', path: '/w/mono/acme-4225' } } as unknown as LeadLedger
+  assert.deepEqual(describeLead(d('ctx_4225'), ROWS, DISPATCH, ledger), { dispatch: 'ctx_4225', title: 'ACME-4225 footer', state: 'closed', pane: null, worktree: 'mono/acme-4225', pr: null })
   assert.equal(describeLead(d('ctx_unknown'), ROWS, DISPATCH, {}).title, 'ctx_unknown')
 })

@@ -1,6 +1,6 @@
 // The umbrella lead in the sidebar: a lead drawn under the lead that asked for its worktree, the rollup
 // on the umbrella row (kept while its builds are folded), Option+1..9, Up next, and the right-click
-// menu's Put under… / Remove from… (never a loop). The Breitner case: a triage lead in the
+// menu's Put under… / Remove from… (never a loop). The Northwind case: a triage lead in the
 // coordinator's folder, three build leads in worktrees of their own, two with workers.
 import { assert, test } from 'orca/testing'
 import type { AgentInfo, AgentSummary, Coordinator, Snapshot, WorkspaceRow } from './protocol.ts'
@@ -23,9 +23,9 @@ const coordinator = (over: Partial<Coordinator> = {}): Coordinator =>
   ({ key: 'acme', name: 'acme', repos: [], workspaceId: 'folder:acme', session: agent('p-coord', 'Acme coordination', 'done', { summary: summary({ role: 'coordinator' }) }), ...over })
 
 const ASK = summary({ role: 'worker', needs: { type: 'decision', ask: 'Which copy?', options: [] }, glance: 'Which copy?' })
-/** The Breitner case. Rows in start order: triage, then BOU-4354 (a worker), BOU-4286 (a worker that asks), BOU-4225 (asks itself). */
-function breitner(over: { triage?: AgentInfo; triageRow?: Partial<WorkspaceRow>; coordinators?: Coordinator[] } = {}): Snapshot {
-  const triage = over.triage ?? agent('p-triage', 'Breitner print feedback triage', 'working')
+/** The Northwind case. Rows in start order: triage, then ACME-4354 (a worker), ACME-4286 (a worker that asks), ACME-4225 (asks itself). */
+function northwind(over: { triage?: AgentInfo; triageRow?: Partial<WorkspaceRow>; coordinators?: Coordinator[] } = {}): Snapshot {
+  const triage = over.triage ?? agent('p-triage', 'Northwind print feedback triage', 'working')
   const build = (n: string, extra: Partial<AgentInfo> = {}) => agent(`p-${n}`, `BOU-${n} ${n}`, 'working', { umbrellaPane: triage.paneKey, ...extra })
   const b1 = build('4354'), b2 = build('4286'), b3 = build('4225', { state: 'waiting', summary: ask('Ship the PDF fix first?') })
   const w1 = agent('p-4354-w', 'Check PDF margins', 'working', { leadPane: b1.paneKey, summary: summary({ role: 'worker' }) })
@@ -34,7 +34,7 @@ function breitner(over: { triage?: AgentInfo; triageRow?: Partial<WorkspaceRow>;
     source: 'cli', capacity: null, coordinators: over.coordinators ?? [coordinator()],
     rows: [
       folder([triage], { createdAt: 1, ...over.triageRow }),
-      row('bou-4354', [b1, w1], { createdAt: 2 }), row('bou-4286', [b2, w2], { createdAt: 3 }), row('bou-4225', [b3], { createdAt: 4 })
+      row('acme-4354', [b1, w1], { createdAt: 2 }), row('acme-4286', [b2, w2], { createdAt: 3 }), row('acme-4225', [b3], { createdAt: 4 })
     ]
   }
 }
@@ -44,7 +44,7 @@ const rows = (main: string) => [...main.matchAll(/data-menu="agent:([^"]+)"[^>]*
 const group = (main: string) => /<div class="group">([\s\S]*?)<\/div><\/section>/.exec(main)![1]
 
 test('a build lead is drawn under its umbrella lead, its own workers below it, all in one lane', () => {
-  const { main } = render(breitner(), emptyUi())
+  const { main } = render(northwind(), emptyUi())
   assert.deepEqual(rows(main), [
     ['p-triage', 0], ['p-4354', 1], ['p-4354-w', 2], ['p-4286', 1], ['p-4286-w', 2], ['p-4225', 1]
   ])
@@ -52,7 +52,7 @@ test('a build lead is drawn under its umbrella lead, its own workers below it, a
 })
 
 test('without an umbrella link the builds are flat siblings, as before', () => {
-  const flat = breitner()
+  const flat = northwind()
   for (const r of flat.rows) for (const a of r.agents) delete a.umbrellaPane
   const { main } = render(flat, emptyUi())
   assert.deepEqual(rows(main), [['p-triage', 0], ['p-4354', 0], ['p-4354-w', 1], ['p-4286', 0], ['p-4286-w', 1], ['p-4225', 0]])
@@ -60,7 +60,7 @@ test('without an umbrella link the builds are flat siblings, as before', () => {
 })
 
 test('an umbrella in a worktree of its own works the same', () => {
-  const s = breitner()
+  const s = northwind()
   const triage = s.rows[0].agents[0]
   s.rows[0] = row('triage-wt', [triage], { createdAt: 1 })
   const { main } = render(s, emptyUi())
@@ -69,26 +69,26 @@ test('an umbrella in a worktree of its own works the same', () => {
 })
 
 test('an asleep umbrella stays drawn at the head of its lane while a build is open, and takes no number', () => {
-  const asleepTriage = agent('p-triage', 'Breitner print feedback triage', 'done', { live: false, terminal: null })
-  const s = breitner({ triage: asleepTriage, triageRow: { liveTerminals: 0, resumeId: 'sess' } })
+  const asleepTriage = agent('p-triage', 'Northwind print feedback triage', 'done', { live: false, terminal: null })
+  const s = northwind({ triage: asleepTriage, triageRow: { liveTerminals: 0, resumeId: 'sess' } })
   const main = render(s, emptyUi()).main
   assert.deepEqual(rows(main).map(([p]) => p), ['p-triage', 'p-4354', 'p-4354-w', 'p-4286', 'p-4286-w', 'p-4225'])
   assert.match(main, /data-menu="agent:p-triage"[^>]*data-node="sleeping"/)
   assert.ok(!chatTargets(s).some((t) => t.key === 'agent:p-triage'), 'a key press never resumes a sleeping lead')
   // When every build is done and out of work, the sleeping umbrella leaves the tree like any sleeping lead.
-  const done = breitner({ triage: asleepTriage, triageRow: { liveTerminals: 0 } })
+  const done = northwind({ triage: asleepTriage, triageRow: { liveTerminals: 0 } })
   for (const r of done.rows.slice(1)) for (const a of r.agents) { a.state = 'done'; a.summary = summary({ role: 'worker' }); a.dispatch = 'settled' }
   assert.ok(!rows(render(done, emptyUi()).main).some(([p]) => p === 'p-triage'))
 })
 
 test('a run route (split.parents) still places a lead before its umbrella does', () => {
-  const s = breitner({ coordinators: [coordinator({ split: { parents: { 'p-4286': 'p-4354' }, auxiliary: [], mainRuns: [] } as unknown as Coordinator['split'] })] })
+  const s = northwind({ coordinators: [coordinator({ split: { parents: { 'p-4286': 'p-4354' }, auxiliary: [], mainRuns: [] } as unknown as Coordinator['split'] })] })
   const main = render(s, emptyUi()).main
   assert.deepEqual(rows(main), [['p-triage', 0], ['p-4354', 1], ['p-4354-w', 2], ['p-4286', 2], ['p-4286-w', 3], ['p-4225', 1]])
 })
 
 test('an umbrella that is not in the lead\'s coordinator team does not move it', () => {
-  const s = breitner()
+  const s = northwind()
   s.rows[0].agents[0].coordinator = 'other'
   s.coordinators.push(coordinator({ key: 'other', name: 'other', workspaceId: 'folder:other' }))
   const main = render(s, emptyUi()).main
@@ -96,7 +96,7 @@ test('an umbrella that is not in the lead\'s coordinator team does not move it',
 })
 
 test('a lead linked under one of its own workers does not loop the tree', () => {
-  const s = breitner()
+  const s = northwind()
   s.rows[0].agents[0].umbrellaPane = 'p-4354-w'
   const main = render(s, emptyUi()).main
   assert.equal(new Set(rows(main).map(([p]) => p)).size, 6, 'each pane once')
@@ -104,18 +104,18 @@ test('a lead linked under one of its own workers does not loop the tree', () => 
 })
 
 test('the umbrella row sums up its builds and how many wait on you, builds and their workers alike', () => {
-  const { main } = render(breitner(), emptyUi())
-  // BOU-4286's worker asks, BOU-4225 asks itself, BOU-4354 only works: 3 builds, 2 need you.
+  const { main } = render(northwind(), emptyUi())
+  // ACME-4286's worker asks, ACME-4225 asks itself, ACME-4354 only works: 3 builds, 2 need you.
   assert.match(main, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
   assert.match(main, /class="umb-fold" data-fold="umbrella:p-triage" aria-expanded="true"/, 'expanded by default')
-  const quiet = breitner()
+  const quiet = northwind()
   quiet.rows[2].agents[1].state = 'working'; quiet.rows[2].agents[1].summary = summary({ role: 'worker' })
   quiet.rows[3].agents[0].state = 'working'; quiet.rows[3].agents[0].summary = summary()
   assert.match(render(quiet, emptyUi()).main, /<span class="umb-sum">3 builds<\/span>/)
-  const one = breitner()
+  const one = northwind()
   one.rows[2].agents[1].state = 'working'; one.rows[2].agents[1].summary = summary({ role: 'worker' })
   assert.match(render(one, emptyUi()).main, /3 builds · 1 needs you/)
-  const single = breitner()
+  const single = northwind()
   single.rows = single.rows.slice(0, 2)
   assert.match(render(single, emptyUi()).main, /<span class="umb-sum">1 build<\/span>/)
 })
@@ -124,11 +124,11 @@ test('the umbrella row sums up its builds and how many wait on you, builds and t
 const umbrellaRow = (main: string) => /<div class="item[^"]*\bumbrella\b[^"]*"[^>]*>[\s\S]*?<\/div>/.exec(main)![0]
 
 test('the whole umbrella row focuses its lead; only the chevron folds, and the summary is plain text', () => {
-  const { main } = render(breitner(), emptyUi())
+  const { main } = render(northwind(), emptyUi())
   const html = umbrellaRow(main)
   const tag = /^<div[^>]*>/.exec(html)![0]
   // The row element carries the open attrs a lead's button row would, and is keyboard-reachable.
-  assert.match(tag, /data-open="folder:bounti"/)
+  assert.match(tag, /data-open="folder:acme"/)
   assert.match(tag, /data-terminal="term-p-triage"/)
   assert.match(tag, /role="button" tabindex="0"/)
   assert.ok(!/data-fold/.test(tag))
@@ -142,16 +142,16 @@ test('the whole umbrella row focuses its lead; only the chevron folds, and the s
   assert.match(html, /<button class="umb-fold" data-fold="umbrella:p-triage"/)
   assert.ok(!/data-fold/.test(html.replace(/<button class="umb-fold"[\s\S]*?<\/button>/, '')))
   // Same attrs as the same lead's ordinary button row (the umbrella's builds have none, so compare against a lone lead).
-  const lone = breitner()
+  const lone = northwind()
   lone.rows = lone.rows.slice(0, 1)
   const plain = /<button class="item[^"]*"([^>]*)>/.exec(render(lone, emptyUi()).main)![1]
-  assert.match(plain, /data-open="folder:bounti"/)
+  assert.match(plain, /data-open="folder:acme"/)
   assert.match(plain, /data-terminal="term-p-triage"/)
 })
 
 test('an umbrella row that is also removable keeps its remove button, and the row still opens', () => {
-  const triage = agent('p-triage', 'Breitner print feedback triage', 'done', { dispatch: 'settled' })
-  const s = breitner({ triage, triageRow: { folderOf: undefined, main: false, branch: 'triage', id: 'triage-wt' } })
+  const triage = agent('p-triage', 'Northwind print feedback triage', 'done', { dispatch: 'settled' })
+  const s = northwind({ triage, triageRow: { folderOf: undefined, main: false, branch: 'triage', id: 'triage-wt' } })
   // Every build and worker under it finished, so nothing holds the umbrella's worktree.
   for (const r of s.rows.slice(1)) r.agents.forEach((a) => { a.state = 'done'; a.dispatch = 'settled'; a.summary = summary({ role: a.leadPane ? 'worker' : 'lead' }) })
   const html = umbrellaRow(render(s, emptyUi()).main)
@@ -164,7 +164,7 @@ test('an umbrella row that is also removable keeps its remove button, and the ro
 })
 
 test('a build asking and its worker asking count once', () => {
-  const s = breitner()
+  const s = northwind()
   s.rows[1].agents[0].state = 'waiting'; s.rows[1].agents[0].summary = ask('Merge now?')
   s.rows[1].agents[1].state = 'waiting'; s.rows[1].agents[1].summary = ASK
   assert.match(render(s, emptyUi()).main, /3 builds · 3 need you/)
@@ -177,19 +177,19 @@ test('folded, the builds and their workers go and the summary stays; the fold is
   const ui = emptyUi()
   ui.folded.add(umbrellaKey('p-triage'))
   assert.equal(umbrellaKey('p-triage'), 'umbrella:p-triage')
-  const { main } = render(breitner(), ui)
+  const { main } = render(northwind(), ui)
   assert.deepEqual(rows(main), [['p-triage', 0]], 'only the umbrella row is left')
   assert.match(main, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
-  assert.match(main, /<button class="umb-fold" data-fold="umbrella:p-triage" aria-expanded="false" aria-label="Unfold the builds under Breitner print feedback triage"/)
+  assert.match(main, /<button class="umb-fold" data-fold="umbrella:p-triage" aria-expanded="false" aria-label="Unfold the builds under Northwind print feedback triage"/)
   // The coordinator's own fold is untouched by it.
   assert.match(main, /data-fold="acme" aria-expanded="true"/)
 })
 
 test('Up next still reaches every ask, with the builds folded or not', () => {
-  const open = render(breitner(), emptyUi()).attention
+  const open = render(northwind(), emptyUi()).attention
   const ui = emptyUi()
   ui.folded.add(umbrellaKey('p-triage'))
-  const folded = render(breitner(), ui).attention
+  const folded = render(northwind(), ui).attention
   for (const html of [open, folded]) {
     assert.match(html, /Up next · 2/)
     assert.match(html, /data-menu="agent:p-4225"/, 'the asking build')
@@ -199,7 +199,7 @@ test('Up next still reaches every ask, with the builds folded or not', () => {
 })
 
 test('Option+1..9 follow the rows shown: a folded umbrella gives its builds\' numbers to the rows below', () => {
-  const s = breitner()
+  const s = northwind()
   s.rows.push(row('later', [agent('p-later', 'Later chat', 'working', { coordinator: 'you', summary: null, dispatch: null })], { createdAt: 9 }))
   const keys = (folded: string[]) => chatTargets(s, new Set(folded)).map((t) => t.key)
   assert.deepEqual(keys([]), ['coordinator:acme', 'agent:p-triage', 'agent:p-4354', 'agent:p-4354-w', 'agent:p-4286', 'agent:p-4286-w', 'agent:p-4225', 'agent:p-later'])
@@ -212,7 +212,7 @@ test('Option+1..9 follow the rows shown: a folded umbrella gives its builds\' nu
 })
 
 test('a lead that is under an umbrella and has none of its own builds shows no summary', () => {
-  const { main } = render(breitner(), emptyUi())
+  const { main } = render(northwind(), emptyUi())
   assert.equal(main.match(/class="umb-fold"/g)!.length, 1, 'only the umbrella has one')
 })
 
@@ -222,12 +222,12 @@ const plan = (s: Snapshot, pane: string) => umbrellaMenuPlan(s, pane)
 const panes = (p: ReturnType<typeof plan>) => p?.choices.map((c) => c.pane)
 
 test('Put under… lists the other leads of the same coordinator, never the lead itself or one below it', () => {
-  const s = breitner()
+  const s = northwind()
   // The build that is already under the triage lead: it can move to a sibling build, not back to the same umbrella.
   const build = plan(s, 'p-4354')!
   assert.deepEqual(panes(build), ['p-4286', 'p-4225'], 'siblings, not itself, not its worker, not its current umbrella')
   assert.equal(build.current?.pane, 'p-triage')
-  assert.equal(build.current?.title, 'Breitner print feedback triage')
+  assert.equal(build.current?.title, 'Northwind print feedback triage')
   // The umbrella: it can go under none of its builds (or their workers), only under other leads.
   const triage = plan(s, 'p-triage')!
   assert.deepEqual(triage.choices, [], 'every other lead is below it')
@@ -235,7 +235,7 @@ test('Put under… lists the other leads of the same coordinator, never the lead
 })
 
 test('a link that would make a loop is never offered, however deep', () => {
-  const s = breitner()
+  const s = northwind()
   // A build of a build: 4225 under 4286 under triage.
   s.rows[3].agents[0].umbrellaPane = 'p-4286'
   const triage = plan(s, 'p-triage')!
@@ -255,7 +255,7 @@ test('a link that would make a loop is never offered, however deep', () => {
 })
 
 test('only open leads of the same coordinator are offered; workers, other coordinators and sleeping leads are not', () => {
-  const s = breitner()
+  const s = northwind()
   s.coordinators.push(coordinator({ key: 'other', name: 'other', workspaceId: 'folder:other' }))
   s.rows.push(row('o1', [agent('p-o1', 'Other lead', 'working', { coordinator: 'other' })], { createdAt: 5 }))
   s.rows.push(row('slept', [agent('p-slept', 'Slept lead', 'done', { live: false, terminal: null })], { createdAt: 6, liveTerminals: 0, folderOf: 'acme' }))
@@ -266,12 +266,12 @@ test('only open leads of the same coordinator are offered; workers, other coordi
 })
 
 test('the menu offers nothing for a worker, a sleeping lead or an unknown pane; Remove from… only while linked', () => {
-  const s = breitner()
+  const s = northwind()
   assert.equal(plan(s, 'p-4354-w'), null, 'a worker is not put under a lead this way')
   assert.equal(plan(s, 'nope'), null)
-  const slept = breitner({ triage: agent('p-triage', 'Breitner print feedback triage', 'done', { live: false, terminal: null }), triageRow: { liveTerminals: 0 } })
+  const slept = northwind({ triage: agent('p-triage', 'Northwind print feedback triage', 'done', { live: false, terminal: null }), triageRow: { liveTerminals: 0 } })
   assert.equal(plan(slept, 'p-triage'), null)
-  const free = breitner()
+  const free = northwind()
   delete free.rows[3].agents[0].umbrellaPane
   assert.equal(plan(free, 'p-4225')!.current, null, 'not linked: nothing to remove')
   assert.equal(plan(free, 'p-4354')!.current?.pane, 'p-triage')

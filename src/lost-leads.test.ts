@@ -35,7 +35,7 @@ const found = () => findLostLeads(fakeOrca(), {}, recovered, NOW)
 test('this morning: the five leads Orca abandoned and nobody continued are found, with recognisable titles, and the one whose tab was closed', async () => {
   const leads = await found()
   assert.deepEqual(leads.map((l) => l.dispatchId).sort(), ['ctx_101c091b0a28', 'ctx_3e275e45d0e5', 'ctx_5155b5a99efb', 'ctx_854b9659323f', 'ctx_9526d848b6a9', 'ctx_a2b1f05b1c5e'],
-    'ctx_9f52fe54104f (BOU-3971) is left out: its coordinator already continued it as ctx_f0739aeba70a')
+    'ctx_9f52fe54104f (ACME-3971) is left out: its coordinator already continued it as ctx_f0739aeba70a')
   const by = Object.fromEntries(leads.map((l) => [l.dispatchId, l]))
   // Its terminal closed by the operator (process_exited) just before the restart: offered too, as closed.
   assert.equal(by.ctx_3e275e45d0e5.cause, 'closed')

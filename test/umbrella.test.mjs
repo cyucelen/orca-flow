@@ -14,7 +14,7 @@ import { readUmbrellas } from '../src/umbrella.ts'
 const argsOf = (flags, ...positional) => ({ _: positional, ...flags })
 const starts = (deps) => deps.calls.filter((c) => c.args[1] === 'worker-start')
 const store = (deps) => readUmbrellas(join(deps.dir, 'umbrellas.json'))
-const LEAD = { role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'bou-4354', 'keep-open': true, 'task-title': 'BOU-4354 print margins', spec: 'Your role: lead.' }
+const LEAD = { role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'acme-4354', 'keep-open': true, 'task-title': 'ACME-4354 print margins', spec: 'Your role: lead.' }
 
 /** The acme coordinator's run: the triage lead (pane triage, term_triage) and two build leads. */
 const LINEAGE = {
@@ -24,9 +24,9 @@ const LINEAGE = {
 }
 const agent = (paneKey, title, over = {}) => ({ paneKey, title, orcaSession: `s-${paneKey}`, state: 'working', live: true, ...over })
 const ROWS = [
-  { repo: 'acme', name: 'acme', pr: null, agents: [agent('triage', 'Breitner print feedback triage')] },
-  { repo: 'mono', name: 'bou-4354', pr: { number: 6400, url: 'https://x/6400', state: 'open', checks: 'pending' }, agents: [agent('b4354', 'BOU-4354 print margins')] },
-  { repo: 'mono', name: 'bou-4286', pr: null, agents: [agent('b4286', 'BOU-4286 logo size', { state: 'waiting' })] }
+  { repo: 'acme', name: 'acme', pr: null, agents: [agent('triage', 'Northwind print feedback triage')] },
+  { repo: 'mono', name: 'acme-4354', pr: { number: 6400, url: 'https://x/6400', state: 'open', checks: 'pending' }, agents: [agent('b4354', 'ACME-4354 print margins')] },
+  { repo: 'mono', name: 'acme-4286', pr: null, agents: [agent('b4286', 'ACME-4286 logo size', { state: 'waiting' })] }
 ]
 /** Fake machine with the lineage and rows the umbrella commands read; `pane` is the terminal it runs in. */
 function umbrellaDeps({ pane, orca, ...rest } = {}) {
@@ -113,18 +113,18 @@ test('umbrella link, unlink and show from the CLI; a loop is refused', async () 
   // The umbrella's view: its builds with their state and PR.
   await umbrellaCommand(argsOf({}, 'umbrella', 'show'), deps)
   assert.equal(deps.output.at(-1), [
-    'Breitner print feedback triage (ctx_triage)',
+    'Northwind print feedback triage (ctx_triage)',
     'Umbrella: none (progress notes go to your coordinator)',
     'Builds (2):',
-    '  BOU-4354 print margins (ctx_4354) · working · mono/bou-4354 · PR #6400 open, checks pending',
-    '  BOU-4286 logo size (ctx_4286) · waiting · mono/bou-4286 · no PR'
+    '  ACME-4354 print margins (ctx_4354) · working · mono/acme-4354 · PR #6400 open, checks pending',
+    '  ACME-4286 logo size (ctx_4286) · waiting · mono/acme-4286 · no PR'
   ].join('\n'))
   // A build lead's view.
   const build = umbrellaDeps({ pane: 'b4354' })
   writeFileSync(join(build.dir, 'umbrellas.json'), readFileSync(join(deps.dir, 'umbrellas.json')))
   await umbrellaCommand(argsOf({ json: true }, 'umbrella', 'show'), build)
   const shown = JSON.parse(build.output[0])
-  assert.equal(shown.umbrella.title, 'Breitner print feedback triage')
+  assert.equal(shown.umbrella.title, 'Northwind print feedback triage')
   assert.deepEqual(shown.builds, [])
 
   assert.equal(await umbrellaCommand(argsOf({}, 'umbrella', 'unlink', 'ctx_4354'), deps), 0)
@@ -142,9 +142,9 @@ test('notify mails the umbrella’s current dispatch (after Restore) as a status
   await umbrellaCommand(argsOf({ under: 'ctx_triage' }, 'umbrella', 'link', 'current'), deps)
   // The triage lead was restored twice since.
   writeFileSync(join(deps.dir, 'leads.json'), JSON.stringify({ ctx_triage: { dispatchId: 'ctx_triage', restoredAs: 'ctx_t2' }, ctx_t2: { dispatchId: 'ctx_t2', restoredAs: 'ctx_t3' } }))
-  assert.equal(await umbrellaCommand(argsOf({ subject: 'PR #6400 open', body: 'Touches src/print.ts, as BOU-4286 does.' }, 'umbrella', 'notify'), deps), 0)
+  assert.equal(await umbrellaCommand(argsOf({ subject: 'PR #6400 open', body: 'Touches src/print.ts, as ACME-4286 does.' }, 'umbrella', 'notify'), deps), 0)
   const sends = deps.calls.filter((c) => c.args[1] === 'send')
-  assert.deepEqual(sends.map((c) => c.args), [['orchestration', 'send', '--from', 'term_4354', '--to', 'dispatch:ctx_t3', '--type', 'status', '--subject', 'PR #6400 open', '--body', 'Touches src/print.ts, as BOU-4286 does.']])
+  assert.deepEqual(sends.map((c) => c.args), [['orchestration', 'send', '--from', 'term_4354', '--to', 'dispatch:ctx_t3', '--type', 'status', '--subject', 'PR #6400 open', '--body', 'Touches src/print.ts, as ACME-4286 does.']])
   assert.equal(deps.output.at(-1), 'Sent to your umbrella (dispatch ctx_t3): delivered.')
   await assert.rejects(umbrellaCommand(argsOf({ body: 'x' }, 'umbrella', 'notify'), deps), /usage: orca-flow umbrella notify --subject/)
 })
