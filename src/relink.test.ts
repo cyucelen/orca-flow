@@ -6,11 +6,11 @@
 import { assert, test } from 'orca/testing'
 import {
   classifyUnlinked, currentDispatch, ledgerEntryOf, linkLedger, linkState, lostCause, markRestored, movedOn, relinkBackoffMs, relinkDecision, relinkLead,
-  RELINK_BODY, RELINK_SUBJECT, REOPEN_SUBJECT, rememberLeads, resumeRoute, sameConversation, stoppedCandidates, unlinkedCandidates, unlinkedWords,
+  reattachNote, reattachPlan, RELINK_BODY, RELINK_SUBJECT, REOPEN_SUBJECT, rememberLeads, resumeRoute, sameConversation, sendReattachNote, stoppedCandidates, unlinkedCandidates, unlinkedWords,
   type DispatchFact, type LeadLedger, type LeadRecord, type LiveProbe, type RelinkMemory, type UnlinkedReason
 } from './lost-leads.ts'
 import { conversationOfAgent, liveProbes, withUnlinked } from './worker.ts'
-import { emptyUi, render, unlinkedMark } from './view.ts'
+import { emptyUi, lostMenuPlan, lostTip, reattachMenuHead, render, unlinkedMark } from './view.ts'
 import type { AgentInfo, LostLead, Snapshot, WorkspaceRow } from './protocol.ts'
 
 const TODAY = '2026-11-30'
@@ -125,7 +125,9 @@ test('moved on (the one rule): retried under another dispatch or settled means n
   assert.equal(movedOn({ id: 't', status: 'dispatched', dispatch_id: 'ctx_457c226885e3' }, 'ctx_d2d3bf81cf04')?.why, 'retried', 'task-list --full names the retry')
   assert.equal(movedOn({ id: 't', status: 'dispatched', dispatchId: 'ctx_457c226885e3' }, 'ctx_d2d3bf81cf04')?.why, 'retried', 'the concise listing too')
   assert.equal(movedOn({ id: 't', status: 'blocked' }, 'ctx_d2d3bf81cf04', fact({ latestOfTask: 'ctx_457c226885e3' }))?.why, 'retried', 'dispatch-show --task returns a newer dispatch')
-  assert.equal(movedOn({ id: 't', status: 'completed' }, 'ctx_d')?.why, 'settled')
+  assert.deepEqual(movedOn({ id: 't', status: 'dispatched', dispatch_id: 'ctx_457c226885e3' }, 'ctx_d2d3bf81cf04'), { why: 'retried', short: 'task retried', detail: 'its task was retried under another agent (ctx_457c226885e3)', newer: 'ctx_457c226885e3' }, 'said plainly')
+  assert.deepEqual(movedOn({ id: 't', status: 'completed' }, 'ctx_d'), { why: 'settled', short: 'task completed', detail: 'its task was completed', status: 'completed' })
+  assert.equal(movedOn({ id: 't', status: 'failed' }, 'ctx_d')?.short, 'task failed')
   assert.equal(movedOn({ id: 't', status: 'failed' }, 'ctx_d')?.why, 'settled')
   assert.equal(movedOn(null, 'ctx_d', fact({ stage: 'settled', latestOfTask: null }))?.why, 'settled', 'its own worker_done settled it')
   assert.equal(movedOn(null, 'ctx_d'), null)
@@ -140,11 +142,11 @@ test('relink decision: idle, not idle, no sender, moved on, not running, two cop
   assert.equal(reason(decide()), 'relink', 'idle, dead dispatch, coordinator awake')
   assert.equal(reason(decide({ idle: false })), 'busy', 'mid-turn or at a prompt: waits')
   assert.equal(reason(decide({ sender: null })), 'asleep')
-  assert.equal(reason(decide({ movedOn: { why: 'retried', detail: 'x' } })), 'moved_on')
+  assert.equal(reason(decide({ movedOn: { why: 'retried', short: 'task retried', detail: 'x' } })), 'moved_on')
   assert.equal(reason(decide({ running: false })), 'not_running', 'never reopens one that runs nowhere: Resume and Restore do')
   assert.equal(reason(decide({ link: 'elsewhere' })), 'elsewhere')
   assert.equal(reason(decide({ memory: { inFlight: true, failures: 0, at: 0, sender: null, code: '', error: '' } })), 'relinking', 'one attempt in flight per conversation')
-  assert.equal(reason(decide({ movedOn: { why: 'settled', detail: 'x' }, idle: false, sender: null })), 'moved_on', 'moved on wins over everything but not running')
+  assert.equal(reason(decide({ movedOn: { why: 'settled', short: 'task completed', detail: 'x' }, idle: false, sender: null })), 'moved_on', 'moved on wins over everything but not running')
 })
 
 test('relink decision: after a failure the same sender backs off, a new sender tries at once, and a fenced refusal says so', () => {
@@ -159,10 +161,11 @@ test('relink decision: after a failure the same sender backs off, a new sender t
 })
 
 test('every reason reads in plain words, naming the coordinator and what to do', () => {
-  const words = (r: UnlinkedReason) => unlinkedWords(r, { coordinator: 'Orca Flow', error: 'consumer_fenced: not bound', movedOn: { why: 'retried', detail: 'its task was dispatched again (ctx_x)' } })
+  const words = (r: UnlinkedReason) => unlinkedWords(r, { coordinator: 'Orca Flow', error: 'consumer_fenced: not bound', movedOn: { why: 'retried', short: 'task retried', detail: 'its task was retried under another agent (ctx_x)', newer: 'ctx_x' } })
   assert.match(words('asleep').detail, /Orca Flow is asleep: open it/)
   assert.match(words('fenced').detail, /In Orca Flow, run `orca-flow resume`/)
-  assert.match(words('moved_on').detail, /dispatched again \(ctx_x\)\. Orca Flow decides/)
+  assert.match(words('moved_on').detail, /retried under another agent \(ctx_x\)\. Reattach continues it as a new task in Orca Flow's run \(the earlier task stays as it is\)/)
+  assert.equal(words('moved_on').label, 'Unlinked · task retried')
   assert.match(words('failed').detail, /consumer_fenced: not bound/)
   assert.match(words('busy').label, /relinks when idle/)
   for (const r of ['busy', 'relinking', 'asleep', 'fenced', 'moved_on', 'elsewhere', 'failed', 'not_running'] as UnlinkedReason[]) assert.match(words(r).detail, /lost its coordinator link/)
@@ -235,7 +238,7 @@ test('Resume on an Asleep lead row takes the mail path when its dispatch is dead
   const base = { entry, link: 'dead' as const, movedOn: null, sender: 'term_coord', coordinatorName: 'Orca Flow' }
   assert.deepEqual(resumeRoute(base), { mail: true })
   assert.deepEqual(resumeRoute({ ...base, sender: null }), { mail: false, note: 'Resumed without its coordinator link: Orca Flow is asleep. Open it, and the sidebar relinks this lead once it is idle.' })
-  assert.match((resumeRoute({ ...base, movedOn: { why: 'settled', detail: 'its task is completed' } }) as { note: string }).note, /its task is completed, so Orca Flow decides/)
+  assert.match((resumeRoute({ ...base, movedOn: { why: 'settled', short: 'task completed', detail: 'its task was completed', status: 'completed' } }) as { note: string }).note, /its task was completed, so Orca Flow decides/)
   assert.deepEqual(resumeRoute({ ...base, entry: null }), { mail: false, note: null }, 'not a recorded lead: plain resume, nothing to say')
   assert.deepEqual(resumeRoute({ ...base, link: 'linked' }), { mail: false, note: null })
 })
@@ -265,8 +268,81 @@ test('an unlinked lead’s row says so, with the reason on hover, under its coor
   const { main } = render(snap, emptyUi())
   const section = main.split('<section class="coordinator">').find((s) => s.includes('data-coordinator="flow"')) ?? ''
   assert.ok(section.includes('THROWAWAY relink: A'), 'its row is under Orca Flow')
-  assert.ok(section.includes('Unlinked · coordinator asleep'), 'and says why')
+  assert.ok(section.includes('Unlinked · open coordinator'), 'and says why')
   assert.ok(section.includes('Orca Flow is asleep: open it'), 'the whole reason on hover')
   assert.match(unlinkedMark({ reason: 'busy', label: 'Unlinked · relinks when idle', detail: 'd', dispatchId: 'x' }), /class="rstatus unlinked"/, 'waiting for idle is quiet')
   assert.match(unlinkedMark({ reason: 'fenced', label: 'l', detail: 'd', dispatchId: 'x' }), /class="rstatus unlinked warn"/, 'someone must act: warns')
+})
+
+// ---------- reattach: the user's choice for a lead whose task moved on ----------
+
+const RETRIED = { why: 'retried' as const, short: 'task retried', detail: 'its task was retried under another agent (ctx_457c226885e3)', newer: 'ctx_457c226885e3' }
+
+test('Reattach decision: only for a moved-on lead, only with a live sender; asleep and a lost run say why instead', () => {
+  assert.deepEqual(reattachPlan({ movedOn: RETRIED, sender: 'term_coord', coordinatorName: 'Orca Flow' }), { ok: true, sender: 'term_coord' })
+  assert.deepEqual(reattachPlan({ movedOn: RETRIED, sender: null, coordinatorName: 'Orca Flow' }), { ok: false, why: 'Orca Flow is asleep: open it first' })
+  assert.deepEqual(reattachPlan({ movedOn: RETRIED, sender: 'term_coord', memory: { failures: 1, at: 0, sender: 'term_coord', code: 'consumer_fenced', error: '' }, coordinatorName: 'Orca Flow' }), { ok: false, why: 'Orca Flow no longer holds its run: run `orca-flow resume` there first' })
+  assert.equal(reattachPlan({ movedOn: null, sender: 'term_coord', coordinatorName: 'Orca Flow' }).ok, false, 'not moved on: Relink’s job')
+  // On the row: the moved-on reason, with Reattach offered or why not.
+  const ledger: LeadLedger = { ctx_b: record('ctx_b', { conversation: CLAUDE }) }
+  const ctx = (live: [string, string][]) => ({ facts: new Map([['ctx_b', fact()]]), tasks: new Map([['run_1', [{ id: 'task_ctx_b', status: 'dispatched', dispatch_id: 'ctx_retry' }]]]), live: new Map(live), runs: [{ id: 'run_1', terminal: 'term_coord' }], ledger, coordinators: [], memory: new Map(), nameOf: () => 'Orca Flow' })
+  const [awake] = classifyUnlinked(unlinkedCandidates([probe('new')], ledger, new Map()), ctx([['term_coord', 'c'], ['term_new', 'n']]))
+  assert.equal(awake.decision.relink, false, 'never relinked on its own')
+  assert.equal(awake.unlinked.label, 'Unlinked · task retried')
+  assert.deepEqual(awake.unlinked.reattach, { ok: true })
+  assert.deepEqual(reattachMenuHead({ ...agent('new'), unlinked: awake.unlinked }), { reattach: true })
+  const [asleep] = classifyUnlinked(unlinkedCandidates([probe('new')], ledger, new Map()), ctx([['term_new', 'n']]))
+  assert.deepEqual(asleep.unlinked.reattach, { why: 'Orca Flow is asleep: open it first' })
+  assert.deepEqual(reattachMenuHead({ ...agent('new'), unlinked: asleep.unlinked }), { cantReattach: "Can't reattach: Orca Flow is asleep: open it first", tip: asleep.unlinked.detail })
+  assert.equal(reattachMenuHead(agent('plain')), null)
+  // Its row offers Reattach next to the reason; with no sender, only the reason.
+  const snap = (u: typeof awake): Snapshot => ({ rows: withUnlinked([row([agent('new', { coordinator: 'you', orcaSession: 's-new' })])], [u]), source: 'cli', capacity: null, ready: true, coordinators: [{ key: 'flow', name: 'Orca Flow', repos: [], workspaceId: 'folder:flow', session: null }] })
+  assert.match(render(snap(awake), emptyUi()).main, /data-reattach="new"[^>]*>Reattach</)
+  assert.ok(!render(snap(asleep), emptyUi()).main.includes('data-reattach='), 'no sender: no button')
+})
+
+test('Reattach mail: the same relink, the lead told its earlier task moved on, and the old task left as it is', async () => {
+  const calls: string[][] = []
+  const out = await relinkLead(orcaWith({ delivery: 'follow_up', dispatchId: 'ctx_new', taskId: 'task_new', terminal: 'term_943d8f3e' }, calls), target, 'term_coord', 'Orca Flow', { reattach: RETRIED })
+  assert.equal(out.ok, true)
+  assert.match(calls[0][calls[0].indexOf('--body') + 1], /^Your link to your coordinator was lost.*The user reattached you: your earlier task was retried under another agent \(ctx_457c226885e3\), so you continue as a new task/)
+  assert.deepEqual(calls.map((c) => c[1]), ['send', 'worker-keep-open'], 'no task-update: someone else retried or settled it')
+  // A lead that runs nowhere is reopened.
+  const reopened = await relinkLead(orcaWith({ delivery: 'reopened', dispatchId: 'ctx_new', taskId: 'task_new', terminal: 'term_fresh' }, []), { ...target, terminal: null }, 'term_coord', 'Orca Flow', { reattach: RETRIED })
+  assert.equal(reopened.ok, true)
+})
+
+test('Reattach note: names both tasks and how the earlier one moved on, and reaches the coordinator from the lead’s new dispatch', async () => {
+  assert.deepEqual(reattachNote({ title: 'THROWAWAY relink: A', newTask: 'task_new', oldTask: 'task_old', movedOn: RETRIED }), {
+    subject: 'Lead reattached: THROWAWAY relink: A',
+    body: 'THROWAWAY relink: A was reattached by the user as task_new. Its earlier task task_old was retried as ctx_457c226885e3; both now exist, decide with the user which continues.'
+  })
+  assert.match(reattachNote({ title: 'L', newTask: 'n', oldTask: 'o', movedOn: { why: 'settled', short: 'task completed', detail: 'its task was completed', status: 'completed' } }).body, /Its earlier task o was completed; both now exist/)
+  assert.match(reattachNote({ title: 'L', newTask: 'n', oldTask: 'o', movedOn: { why: 'settled', short: 'task failed', detail: 'its task was failed', status: 'failed' } }).body, /was failed;/)
+  const calls: string[][] = []
+  const note = { subject: 's', body: 'b' }
+  assert.equal(await sendReattachNote(orcaWith({}, calls), note, { leadTerminal: 'term_lead', sender: 'term_coord', runId: 'run_1' }), null)
+  assert.deepEqual(calls[0], ['orchestration', 'send', '--from', 'term_lead', '--type', 'status', '--subject', 's', '--body', 'b'], 'no recipient: Orca delivers it to the dispatch’s creator, the coordinator')
+  const fallback: string[][] = []
+  let first = true
+  const flaky = async (args: string[]) => { fallback.push(args); if (first) { first = false; throw new Error('dispatch_inactive') } return {} }
+  assert.equal(await sendReattachNote(flaky, note, { leadTerminal: 'term_lead', sender: 'term_coord', runId: 'run_1' }), null)
+  assert.deepEqual(fallback[1].slice(2, 6), ['--from', 'term_coord', '--to', 'run:run_1'], 'else to its run from the coordinator')
+  const never = async () => { throw new Error('nope') }
+  assert.match((await sendReattachNote(never, note, { leadTerminal: 'a', sender: 'b', runId: 'r' }))!, /Its coordinator was not told/)
+})
+
+test('a lost lead whose task moved on: no Restore and not in Restore all; its row and menu offer Reattach', () => {
+  const lead = (id: string, over: Partial<LostLead> = {}): LostLead => ({ dispatchId: id, runId: 'run', taskId: 't', coordinator: 'flow', title: id, agentType: 'claude', worktreeId: 'wt', path: null, repo: 'r', lostAt: 1, sender: 'term_c', cause: 'stopped', ...over })
+  const moved = lead('m', { movedOn: RETRIED })
+  const all = [lead('a'), lead('b'), moved]
+  assert.deepEqual(lostMenuPlan(moved, all, 'Orca Flow').head, { reattach: true })
+  assert.deepEqual(lostMenuPlan(lead('a'), all, 'Orca Flow').restoreAll?.ids, ['a', 'b'], 'Restore all leaves it out')
+  assert.match(lostMenuPlan({ ...moved, sender: null }, all, 'Orca Flow').head && (lostMenuPlan({ ...moved, sender: null }, all, 'Orca Flow').head as { cantRestore: string }).cantRestore, /Can't reattach yet: Orca Flow is asleep/)
+  assert.match(lostTip(moved, 'Orca Flow'), /^This lead was stopped\. It is not restored: its task was retried under another agent \(ctx_457c226885e3\)\. Click to reattach it/)
+  const snap: Snapshot = { rows: [], source: 'cli', capacity: null, ready: true, lostLeads: [moved], coordinators: [{ key: 'flow', name: 'Orca Flow', repos: [], workspaceId: 'folder:flow', session: null }] }
+  const main = render(snap, emptyUi()).main
+  assert.match(main, /data-reattach-lost="m"/)
+  assert.match(main, /Asleep · Reattach/)
+  assert.ok(!main.includes('data-restore="m"'))
 })
