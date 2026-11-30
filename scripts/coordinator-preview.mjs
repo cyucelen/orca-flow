@@ -91,6 +91,8 @@ const under = (pane, lead, title) => row(`flow:${pane}`, agent(pane, 'codex', ti
 const asleepFixture = { ...lostFixture, rows: [...lostFixture.rows, sleepy('sleep-id', 'Sleeping lead with a saved id', 'provider-sleep-id'), under('w-id', 'sleep-id', 'Worker under the resumable lead'), sleepy('sleep-noid', 'Sleeping lead without an id'), under('w-noid', 'sleep-noid', 'Worker under the id-less lead')] }
 const bridge = `<script>
 const fixture = new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
+// ?lost=asleep: their coordinators are asleep (no sender), so a lost lead cannot restore yet.
+if (new URLSearchParams(location.search).get('lost') === 'asleep') fixture.lostLeads = fixture.lostLeads.map((l) => ({ ...l, sender: null }));
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
 const listeners = new Map();
 window.previewCalls = [];

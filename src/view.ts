@@ -298,6 +298,19 @@ export const lostTip = (l: LostLead, coordinator: string) => l.sender
   : `Orca closed this lead when it restarted. ${coordinator} is asleep: a click opens it, then click again to restore the lead.`
 
 /**
+ * What the right-click menu of a lost lead's row holds (lostMenu in panel/app.ts), in order: Restore
+ * (what a click runs) when its coordinator is awake, else why it cannot yet; then Restore all N when
+ * that coordinator has two or more lost leads. Nothing about a workspace: it stands for none.
+ */
+export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string): { head: { restore: true } | { cantRestore: string; tip: string }; restoreAll: { ids: string[]; key: string } | null } {
+  const mine = all.filter((x) => x.coordinator === l.coordinator)
+  return {
+    head: l.sender ? { restore: true } : { cantRestore: `Can't restore yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) },
+    restoreAll: mine.length >= 2 ? { ids: mine.map((x) => x.dispatchId), key: `restore:${l.coordinator}` } : null
+  }
+}
+
+/**
  * The tree's row for a lead Orca abandoned in a restart (Snapshot.lostLeads): drawn asleep, as a
  * lead, under its coordinator. It stands for no live pane or workspace; a click restores it.
  */
@@ -309,7 +322,7 @@ export function lostRow(l: LostLead): Placed {
   return { a, row }
 }
 
-function coordinatorName(key: string, coordinators: Coordinator[]): string {
+export function coordinatorName(key: string, coordinators: Coordinator[]): string {
   return key === 'you' ? 'You' : (coordinators.find((c) => c.key === key)?.name ?? key)
 }
 

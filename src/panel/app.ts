@@ -2,13 +2,13 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, asleepMenuHead, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
 import type { GoalAction } from '../goals.ts'
 import { SPEED_UI_KEY, speedUiOf, tokenSpeedSection } from '../token-speed-view.ts'
 import type { UsageMetric } from '../analytics-view.ts'
-import type { AnalyticsView, AnalyticsWindow } from '../protocol.ts'
+import type { AnalyticsView, AnalyticsWindow, LostLead } from '../protocol.ts'
 import type { SpeedRange, TokenSpeedWire } from '../token-speed.ts'
 import { decodeLinear, DEFAULT_DISPLAY, FILTERS, GROUP_NAME, GROUPS, HIDEABLE, LINEAR_MARK, LINEAR_UI_KEY, linearUiOf, sendTargets, SORT_NAME, SORTS, STATE_NAME, toggleProject, viewOf, type Display, type LinearFilter } from '../linear.ts'
 import { accessLine, approvalSummary, versionDelta } from '../approval.ts'
@@ -1138,8 +1138,21 @@ document.addEventListener('contextmenu', (e) => {
   if (row && a) {
     const items = row.host ? remoteAgentMenu(row, a) : agentMenu(row, a)
     if (items.length) openMenu(items, e.clientX, e.clientY, target)
+    return
   }
+  // A lead Orca abandoned in a restart stands for no row of the snapshot: its own short menu.
+  const lost = snap.lostLeads?.find((l) => `lost:${l.dispatchId}` === id)
+  if (lost) openMenu(lostMenu(lost), e.clientX, e.clientY, target)
 })
+
+/** Restore (what a click on the row runs) or why it cannot yet, then Restore all N; see lostMenuPlan. */
+function lostMenu(l: LostLead): MenuItem[] {
+  const { head, restoreAll } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []))
+  return [
+    'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) } : { header: esc(head.cantRestore), tip: head.tip },
+    ...(restoreAll ? [{ label: `Restore all ${restoreAll.ids.length} leads`, icon: 'restart', run: () => void restoreLeads(restoreAll.ids, restoreAll.key) }] : [])
+  ]
+}
 /** The menu a button opens with a click (its key, as `menuTarget`), or null for anything else. */
 function openerOf(target: EventTarget | null): string | null {
   const el = target instanceof Element ? target.closest<HTMLElement>('[data-ldisplay],[data-lsend],[data-handover],[data-sessions],[data-status],[data-gassign]') : null

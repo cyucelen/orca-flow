@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 
-import { goalsOn, asleep, asleepMenuHead, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
+import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators,               } from '../goals-view.js'
 
@@ -1138,8 +1138,21 @@ document.addEventListener('contextmenu', (e) => {
   if (row && a) {
     const items = row.host ? remoteAgentMenu(row, a) : agentMenu(row, a)
     if (items.length) openMenu(items, e.clientX, e.clientY, target)
+    return
   }
+  // A lead Orca abandoned in a restart stands for no row of the snapshot: its own short menu.
+  const lost = snap.lostLeads?.find((l) => `lost:${l.dispatchId}` === id)
+  if (lost) openMenu(lostMenu(lost), e.clientX, e.clientY, target)
 })
+
+/** Restore (what a click on the row runs) or why it cannot yet, then Restore all N; see lostMenuPlan. */
+function lostMenu(l          )             {
+  const { head, restoreAll } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []))
+  return [
+    'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) } : { header: esc(head.cantRestore), tip: head.tip },
+    ...(restoreAll ? [{ label: `Restore all ${restoreAll.ids.length} leads`, icon: 'restart', run: () => void restoreLeads(restoreAll.ids, restoreAll.key) }] : [])
+  ]
+}
 /** The menu a button opens with a click (its key, as `menuTarget`), or null for anything else. */
 function openerOf(target                    )                {
   const el = target instanceof Element ? target.closest             ('[data-ldisplay],[data-lsend],[data-handover],[data-sessions],[data-status],[data-gassign]') : null

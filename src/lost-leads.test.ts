@@ -1,12 +1,12 @@
 // Leads lost in a restart, replayed from this morning's restart (src/lost-leads-fixture.ts): what is
 // found, where each shows, which terminal restores it, what Restore sends, and how the sidebar draws it.
 import { assert, test } from 'orca/testing'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { continuedDispatches, findLostLeads, genericTitle, lostInRestart, markRestored, ownRestored, placeAll, placeLostLead, readRecoveredLeads, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, type LeadLedger } from './lost-leads.ts'
 import { COORDINATORS, LIVE, NEWEST, NOW, OWNERS, RECOVERED, RETAINED, RUNS, SHOWN, TASKS } from './lost-leads-fixture.ts'
-import { emptyUi, render } from './view.ts'
+import { emptyUi, lostMenuPlan, lostTip, render } from './view.ts'
 import { lostLeadsOf } from './worker.ts'
 import type { AgentInfo, Capacity, LostLead, Snapshot, WorkspaceRow } from './protocol.ts'
 
@@ -223,4 +223,21 @@ test('the sidebar: lost leads show asleep under their coordinators, a click rest
   // A lost lead is no live session: no Up next, no remove, no chat shortcut.
   assert.equal(render(snap, emptyUi()).attention.includes('data-restore'), false)
   assert.ok(!main.includes('data-remove="lost:'), 'a lost lead offers no remove')
+})
+
+test('right-clicking a lost lead: Restore (or why not), then Restore all N for a coordinator with two or more; no workspace actions', () => {
+  const lead = (id: string, coordinator: string, sender: string | null = 'term_c'): LostLead => ({ dispatchId: id, runId: 'run', taskId: 't', coordinator, title: id, agentType: 'claude', worktreeId: 'wt', path: null, repo: 'acme', lostAt: 1, sender } as LostLead)
+  const all = [lead('a', 'acme'), lead('b', 'acme'), lead('c', 'flow')]
+  const awake = lostMenuPlan(all[0], all, 'acme')
+  assert.deepEqual(awake.head, { restore: true }, 'its coordinator is awake: Restore, what a click runs')
+  assert.deepEqual(awake.restoreAll, { ids: ['a', 'b'], key: 'restore:acme' }, 'only that coordinator’s leads, under the restore-all row’s status key')
+  assert.equal(lostMenuPlan(all[2], all, 'flow').restoreAll, null, 'one lead: no Restore all')
+  const sleeping = lostMenuPlan(lead('d', 'flow', null), all, 'flow')
+  assert.deepEqual(sleeping.head, { cantRestore: "Can't restore yet: flow is asleep", tip: lostTip(lead('d', 'flow', null), 'flow') }, 'its coordinator asleep: why, from the row’s tooltip')
+  const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
+  assert.match(app, /snap\.lostLeads\?\.find\(\(l\) => `lost:\$\{l\.dispatchId\}` === id\)/, 'the contextmenu handler finds the lead by its pane key')
+  const menu = app.slice(app.indexOf('function lostMenu('), app.indexOf('function lostMenu(') + 900)
+  assert.match(menu, /restoreLeads\(\[l\.dispatchId\]\)/)
+  assert.match(menu, /restoreLeads\(restoreAll\.ids, restoreAll\.key\)/)
+  assert.ok(!/Priority|Remove worktree|Sleep|Open PR/.test(menu), 'no workspace actions: it stands for none')
 })
