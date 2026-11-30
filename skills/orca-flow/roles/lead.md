@@ -258,7 +258,7 @@ when one of these is true:
 - you are an umbrella and every build is done (see Umbrella and builds).
 
 An open or green PR is not done: the user steers a workstream through several rounds on the same
-PR. Until one of the two happens, end every turn without reporting; that is normal for a lead.
+PR. Until one of these happens, end every turn without reporting; that is normal for a lead.
 
 When something your coordinator should know happens along the way (the PR opened, a blocker), send
 a status note instead, which keeps the task open (a build sends it to its umbrella with `orca-flow
