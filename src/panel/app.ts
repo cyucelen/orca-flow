@@ -688,6 +688,7 @@ const MI: Record<string, string> = {
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   unlink: '<path d="m18.8 12.3 1.7-1.7a5 5 0 0 0-7-7l-1.7 1.7M5.2 11.7l-1.7 1.7a5 5 0 0 0 7 7l1.7-1.7M8 2v3M2 8h3M16 19v3M19 16h3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
   download: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/>',
   group: '<path d="M4 6h16M4 12h11M4 18h7"/>',
@@ -884,7 +885,7 @@ async function restoreLeads(ids: string[], allKey?: string): Promise<void> {
 const FAILED: Record<string, string> = {
   'Handing over…': 'Handover failed', 'Starting…': "Couldn't start", 'Switching…': "Couldn't switch", 'Sleeping…': "Couldn't sleep",
   'Saving…': "Couldn't save", 'Removing…': "Couldn't remove", 'Restarting…': "Couldn't restart", 'Shuffling…': "Couldn't shuffle",
-  'Deleting…': "Couldn't delete", 'Opening…': "Couldn't open", 'Linking…': "Couldn't link", 'Unlinking…': "Couldn't unlink"
+  'Deleting…': "Couldn't delete", 'Opening…': "Couldn't open", 'Linking…': "Couldn't link", 'Unlinking…': "Couldn't unlink", 'Dismissing…': "Couldn't dismiss"
 }
 
 /** The wake menu behind a coordinator row's error (wakeDisplay), keyed like ui.status. */
@@ -1185,13 +1186,34 @@ document.addEventListener('contextmenu', (e) => {
   if (lost) openMenu(lostMenu(lost), e.clientX, e.clientY, target)
 })
 
-/** Restore (what a click on the row runs) or why it cannot yet, then Restore all N; see lostMenuPlan. */
+/**
+ * Restore (what a click on the row runs) or why it cannot yet, then Restore all N; then the worktree's
+ * Priority and Open PR, Dismiss, and Remove worktree: see lostMenuPlan. The worktree's own workspace
+ * row supplies the actions; without one (the worktree is gone) only Restore and Dismiss remain.
+ */
 function lostMenu(l: LostLead): MenuItem[] {
-  const { head, restoreAll } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []))
-  return [
+  const target = `agent:lost:${l.dispatchId}`
+  const row = snap?.rows.find((r) => r.id === l.worktreeId)
+  const { head, restoreAll, workspace: ws } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []), row)
+  const items: MenuItem[] = [
     'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) } : { header: esc(head.cantRestore), tip: head.tip },
-    ...(restoreAll ? [{ label: `Restore all ${restoreAll.ids.length} leads`, icon: 'restart', run: () => void restoreLeads(restoreAll.ids, restoreAll.key) }] : [])
+    ...(restoreAll ? [{ label: `Restore all ${restoreAll.ids.length} leads`, icon: 'restart', run: () => void restoreLeads(restoreAll.ids, restoreAll.key) }] : []),
+    'separator'
   ]
+  if (ws) {
+    items.push({
+      chips: 'Priority', icon: 'flag',
+      options: LEVELS.map(([p, word]) => ({
+        label: word,
+        active: ws.priority === p,
+        run: () => inline(target, 'Saving…', ws.priority === p ? 'Cleared' : `${p} ${word}`, () => orca.plugin.request('sidebar.setPriority', { workspaceId: ws.id, priority: ws.priority === p ? null : p }))
+      }))
+    })
+    if (ws.pr) items.push({ label: `Open PR #${ws.pr.number}`, icon: 'pr', run: () => void orca.shell?.openExternal(ws.pr!.url) })
+  }
+  items.push({ label: 'Dismiss', icon: 'x', run: () => inline(target, 'Dismissing…', 'Dismissed', () => orca.plugin.request('sidebar.dismissLead', { dispatchId: l.dispatchId })) })
+  if (ws?.canRemove && row) items.push('separator', { label: 'Remove worktree', icon: 'trash', danger: true, run: () => removeWorktree(row, target) })
+  return items
 }
 /** The menu a button opens with a click (its key, as `menuTarget`), or null for anything else. */
 function openerOf(target: EventTarget | null): string | null {

@@ -807,6 +807,8 @@ declare module 'orca' {
      * they all fit in memory (nothing starts when they do not). One outcome per lead.
      */
     'sidebar.restoreLeads': { input: { dispatchIds: string[] }; output: { ok: boolean; error?: string; outcomes: RestoreOutcome[] } }
+    /** Takes a lead Orca abandoned in a restart out of the sidebar without restoring it; recorded in the leads ledger, so it stays out. */
+    'sidebar.dismissLead': { input: { dispatchId: string }; output: { ok: boolean; error?: string } }
     /** Puts the lead in `pane` under the lead in `umbrella` (src/umbrella.ts linkPanes), or takes it out from under its umbrella when `umbrella` is absent. */
     'sidebar.umbrella': { input: { pane: string; umbrella?: string }; output: { ok: boolean; error?: string } }
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */

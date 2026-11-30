@@ -60,6 +60,8 @@ export type Conversation = { agent: string; id: string }
 /**
  * One lead as it was last seen live. `restoredAs`: the dispatch it continued as (Restore, Relink, or a
  * follow-up seen live); src/umbrella.ts currentDispatch follows that chain.
+ * `dismissedAt`: the day the user dismissed it from the sidebar without restoring it (never offered again,
+ * never relinked on its own).
  */
 export type LeadRecord = {
   dispatchId: string
@@ -76,6 +78,7 @@ export type LeadRecord = {
   orcaSession: string | null
   seen: string
   restoredAs?: string
+  dismissedAt?: string
   /** Its provider conversation, recorded while it was live and linked. */
   conversation?: Conversation
   /** Every dispatch this conversation ran under, oldest first (this entry's included). */
@@ -156,6 +159,8 @@ export function linkLedger(ledger: LeadLedger, from: string, to: Partial<LeadRec
  * conversation (`conversationOf`) when known; a new dispatch of a conversation the ledger knows
  * continues its previous one (linkLedger). Entries for leads not seen for FORGET_AFTER_DAYS go, and
  * so does an entry recorded for a worker's helper before leads were told apart by their parent task.
+ * Dismissing or restoring a lead stamps `seen` with that day, so its entry outlives LOST_WINDOW_DAYS
+ * and a pruned entry cannot bring a dismissed lead back.
  */
 export function rememberLeads(rows: WorkspaceRow[], lineage: Pick<Lineage, 'attemptOf' | 'paneOf' | 'runs'>, ledger: LeadLedger, today = new Date().toISOString().slice(0, 10), conversationOf: (a: WorkspaceRow['agents'][number]) => Conversation | null = () => null): LeadLedger | null {
   const cutoff = new Date(Date.parse(today) - FORGET_AFTER_DAYS * 86_400_000).toISOString().slice(0, 10)
@@ -192,6 +197,7 @@ export function rememberLeads(rows: WorkspaceRow[], lineage: Pick<Lineage, 'atte
       coordinatorHandle: handle, coordinatorPane: (handle && lineage.paneOf.get(handle)) ?? old?.coordinatorPane ?? before?.coordinatorPane ?? null,
       title: a.title, agentType: a.agentType, path: row.path, paneKey: a.paneKey, orcaSession: a.orcaSession, seen: today,
       ...(old?.restoredAs ? { restoredAs: old.restoredAs } : {}),
+      ...(old?.dismissedAt ? { dismissedAt: old.dismissedAt } : {}),
       ...(conversation ? { conversation } : {}),
       ...(links ? { links } : {})
     }
@@ -372,7 +378,7 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
       if (followUpCache.has(id)) followUpOf.set(id, followUpCache.get(id))
     }
     const continued = continuedDispatches(followUpOf)
-    const lost = [...shown].filter(([id]) => !continued.has(id) && !ledger[id]?.restoredAs)
+    const lost = [...shown].filter(([id]) => !continued.has(id) && !ledger[id]?.restoredAs && !ledger[id]?.dismissedAt)
     if (!lost.length) continue
     const tasks: { id?: string; title?: string; status?: string; dispatchId?: string | null }[] = (await run(['orchestration', 'task-list', '--run', r.id]).catch(() => null))?.tasks ?? []
     for (const [id, s] of lost) {
@@ -526,10 +532,23 @@ export async function restoreLead(run: Run, lead: LostLead, from: string, coordi
   return { dispatchId: lead.dispatchId, ok: true, restored, ...(warnings.length ? { warnings } : {}) }
 }
 
+/** The ledger's entry for a lead, or a bare one when it was never seen live. */
+const entryOf = (ledger: LeadLedger, lead: Pick<LostLead, 'dispatchId' | 'runId' | 'taskId' | 'coordinator' | 'title' | 'agentType' | 'path'>): LeadRecord =>
+  ledger[lead.dispatchId] ?? { dispatchId: lead.dispatchId, runId: lead.runId, taskId: lead.taskId, coordinator: lead.coordinator, coordinatorHandle: null, coordinatorPane: null, title: lead.title, agentType: lead.agentType, path: lead.path, paneKey: '', orcaSession: null, seen: '' }
+
 /** Pure: the ledger after a restore: the old entry points at its follow-up (and the history grows), so it is never offered again. */
 export function markRestored(ledger: LeadLedger, lead: LostLead, restoredAs: string, today = new Date().toISOString().slice(0, 10)): LeadLedger {
-  const old = ledger[lead.dispatchId] ?? { dispatchId: lead.dispatchId, runId: lead.runId, taskId: lead.taskId, coordinator: lead.coordinator, coordinatorHandle: null, coordinatorPane: null, title: lead.title, agentType: lead.agentType, path: lead.path, paneKey: '', orcaSession: null, seen: today }
-  return linkLedger({ ...ledger, [lead.dispatchId]: old }, lead.dispatchId, { dispatchId: restoredAs }, today)
+  return linkLedger({ ...ledger, [lead.dispatchId]: entryOf(ledger, lead) }, lead.dispatchId, { dispatchId: restoredAs }, today)
+}
+
+/**
+ * Pure: the ledger after the user dismissed these lost leads: each entry says so, so the lead is not
+ * offered again (findLostLeads, lostLeadsOf), across reloads and worker restarts.
+ */
+export function markDismissed(ledger: LeadLedger, leads: Pick<LostLead, 'dispatchId' | 'runId' | 'taskId' | 'coordinator' | 'title' | 'agentType' | 'path'>[], today = new Date().toISOString().slice(0, 10)): LeadLedger {
+  const next = { ...ledger }
+  for (const lead of leads) next[lead.dispatchId] = { ...entryOf(ledger, lead), seen: today, dismissedAt: today }
+  return next
 }
 
 /**

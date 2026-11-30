@@ -311,16 +311,29 @@ export const lostTip = (l: LostLead, coordinator: string) => `${LOST_HOW[l.cause
 export const unlinkedMark = (u: NonNullable<AgentInfo['unlinked']>) =>
   `<span class="rstatus unlinked${u.reason === 'busy' || u.reason === 'relinking' ? '' : ' warn'}" data-tip="${esc(u.detail)}" data-tone="warn">${esc(u.label)}</span>`
 
+/** What a lost lead's menu offers on its worktree, read from the worktree's workspace row. */
+export type LostWorkspaceMenu = { id: string; priority: WorkspaceRow['priority']; pr: { number: number; url: string } | null; canRemove: boolean }
+
 /**
  * What the right-click menu of a lost lead's row holds (lostMenu in panel/app.ts), in order: Restore
  * (what a click runs) when its coordinator is awake, else why it cannot yet; then Restore all N when
- * that coordinator has two or more lost leads. Nothing about a workspace: it stands for none.
+ * that coordinator has two or more lost leads. Then Dismiss (always: it takes the lead off the
+ * sidebar without restoring it) and, from `row` (the real workspace row of the lead's worktree, null
+ * when the worktree is gone), the same worktree actions as a sleeping lead's menu: Priority, Open PR
+ * (only when it has one) and Remove worktree (only when canRemove allows it).
  */
-export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string): { head: { restore: true } | { cantRestore: string; tip: string }; restoreAll: { ids: string[]; key: string } | null } {
+export function lostMenuPlan(l: LostLead, all: LostLead[], coordinator: string, row?: WorkspaceRow | null): {
+  head: { restore: true } | { cantRestore: string; tip: string }
+  restoreAll: { ids: string[]; key: string } | null
+  workspace: LostWorkspaceMenu | null
+  dismiss: true
+} {
   const mine = all.filter((x) => x.coordinator === l.coordinator)
   return {
     head: l.sender ? { restore: true } : { cantRestore: `Can't restore yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) },
-    restoreAll: mine.length >= 2 ? { ids: mine.map((x) => x.dispatchId), key: `restore:${l.coordinator}` } : null
+    restoreAll: mine.length >= 2 ? { ids: mine.map((x) => x.dispatchId), key: `restore:${l.coordinator}` } : null,
+    workspace: row ? { id: row.id, priority: row.priority, pr: row.pr ? { number: row.pr.number, url: row.pr.url } : null, canRemove: canRemove(row) } : null,
+    dismiss: true
   }
 }
 

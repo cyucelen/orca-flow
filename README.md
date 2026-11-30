@@ -257,7 +257,11 @@ the leads it dispatched: their tabs close and their dispatches are marked abando
 conversations are kept. Orca Flow shows each such lead asleep under its coordinator ("Asleep ·
 Restore"); a click brings it back on its own conversation, in its run, with its mail to the
 coordinator working (it gets a new task and dispatch ID; its old task is marked as continued). A
-coordinator with two or more lost leads also shows **Restore all**. Nothing starts until you click,
+coordinator with two or more lost leads also shows **Restore all**. Right-click a lost lead for
+Restore (or why it cannot yet), Restore all, then the same worktree actions as a sleeping lead's menu
+(Priority, Open PR when it has one, Remove worktree when allowed) and **Dismiss**, which takes the lead off
+the sidebar without restoring it (remembered in `leads.json`, so it stays gone after a reload; removing
+the worktree dismisses its lost leads too). Nothing starts until you click,
 and a Restore first checks that every lead it starts fits in memory; when they do not, it says so and
 starts none. A lead whose coordinator is asleep opens that coordinator first (click again to restore);
 one whose coordinator no longer holds its run asks you to run `orca-flow resume` in that coordinator.

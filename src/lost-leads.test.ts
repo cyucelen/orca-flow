@@ -4,7 +4,7 @@ import { assert, test } from 'orca/testing'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { continuedDispatches, findLostLeads, genericTitle, lostInRestart, markRestored, ownRestored, placeAll, placeLostLead, readRecoveredLeads, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, type LeadLedger } from './lost-leads.ts'
+import { continuedDispatches, findLostLeads, genericTitle, lostInRestart, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, readRecoveredLeads, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, type LeadLedger } from './lost-leads.ts'
 import { COORDINATORS, LIVE, NEWEST, NOW, OWNERS, RECOVERED, RETAINED, RUNS, SHOWN, TASKS } from './lost-leads-fixture.ts'
 import { emptyUi, lostMenuPlan, lostTip, render } from './view.ts'
 import { lostLeadsOf } from './worker.ts'
@@ -26,6 +26,9 @@ function fakeOrca(calls: string[][] = []) {
     throw new Error(`unexpected orca ${args.join(' ')}`)
   }
 }
+
+/** A lost lead as the sidebar lists it (a bare one; `worktreeId` is its Orca worktree). */
+const lead = (id: string, coordinator: string, sender: string | null = 'term_c'): LostLead => ({ dispatchId: id, runId: 'run', taskId: 't', coordinator, title: id, agentType: 'claude', worktreeId: 'wt', path: null, repo: 'acme', lostAt: 1, sender })
 
 const found = () => findLostLeads(fakeOrca(), {}, recovered, NOW)
 
@@ -228,8 +231,7 @@ test('the sidebar: lost leads show asleep under their coordinators, a click rest
   assert.ok(!main.includes('data-remove="lost:'), 'a lost lead offers no remove')
 })
 
-test('right-clicking a lost lead: Restore (or why not), then Restore all N for a coordinator with two or more; no workspace actions', () => {
-  const lead = (id: string, coordinator: string, sender: string | null = 'term_c'): LostLead => ({ dispatchId: id, runId: 'run', taskId: 't', coordinator, title: id, agentType: 'claude', worktreeId: 'wt', path: null, repo: 'acme', lostAt: 1, sender } as LostLead)
+test('right-clicking a lost lead: Restore (or why not), then Restore all N for a coordinator with two or more', () => {
   const all = [lead('a', 'acme'), lead('b', 'acme'), lead('c', 'flow')]
   const awake = lostMenuPlan(all[0], all, 'acme')
   assert.deepEqual(awake.head, { restore: true }, 'its coordinator is awake: Restore, what a click runs')
@@ -237,10 +239,82 @@ test('right-clicking a lost lead: Restore (or why not), then Restore all N for a
   assert.equal(lostMenuPlan(all[2], all, 'flow').restoreAll, null, 'one lead: no Restore all')
   const sleeping = lostMenuPlan(lead('d', 'flow', null), all, 'flow')
   assert.deepEqual(sleeping.head, { cantRestore: "Can't restore yet: flow is asleep", tip: lostTip(lead('d', 'flow', null), 'flow') }, 'its coordinator asleep: why, from the row’s tooltip')
+  assert.equal(lostMenuPlan(all[0], all, 'acme').dismiss, true, 'Dismiss is always there')
+  assert.equal(sleeping.dismiss, true, 'even when it cannot be restored yet')
+})
+
+test('a lost lead’s menu takes Priority, Open PR and Remove worktree from its worktree’s real row', () => {
+  const l = lead('a', 'acme')
+  const all = [l]
+  const row = (over: Partial<WorkspaceRow> = {}): WorkspaceRow => ({ id: 'wt', name: 'wt', branch: 'b', repo: 'mono', path: '/w/wt', main: false, agents: [], state: 'done', priority: 'P1', card: null, parentId: null, liveTerminals: 0, pinned: false, unread: false, active: false, workspaceStatus: null, lastActivityAt: 0, createdAt: 0, pr: null, ...over })
+  // The worktree has no row (it is gone): only Restore and Dismiss.
+  for (const none of [undefined, null]) {
+    const plan = lostMenuPlan(l, all, 'acme', none)
+    assert.equal(plan.workspace, null)
+    assert.deepEqual(plan.head, { restore: true })
+    assert.equal(plan.dismiss, true)
+  }
+  // A row without a PR: priority and remove, no Open PR.
+  assert.deepEqual(lostMenuPlan(l, all, 'acme', row()).workspace, { id: 'wt', priority: 'P1', pr: null, canRemove: true })
+  // With a PR: its number and link.
+  const pr = { number: 42, url: 'https://github.com/o/r/pull/42', state: 'open', checks: null }
+  assert.deepEqual(lostMenuPlan(l, all, 'acme', row({ pr, priority: null })).workspace, { id: 'wt', priority: null, pr: { number: 42, url: pr.url }, canRemove: true })
+  // Gated like a sleeping lead's: never the main checkout, a coordinator's folder, or a worktree with an agent mid-turn.
+  assert.equal(lostMenuPlan(l, all, 'acme', row({ main: true })).workspace?.canRemove, false)
+  assert.equal(lostMenuPlan(l, all, 'acme', row({ folderOf: 'acme' })).workspace?.canRemove, false)
+  const working = { paneKey: 'p', state: 'working' } as AgentInfo
+  assert.equal(lostMenuPlan(l, all, 'acme', row({ agents: [working] })).workspace?.canRemove, false)
+  // With a sender or without, and with Restore all: the worktree part does not change.
+  const many = [l, lead('b', 'acme', null)]
+  const asleep = lostMenuPlan(many[1], many, 'acme', row({ pr }))
+  assert.equal('cantRestore' in asleep.head, true)
+  assert.deepEqual(asleep.restoreAll, { ids: ['a', 'b'], key: 'restore:acme' })
+  assert.equal(asleep.workspace?.pr?.number, 42)
+  // The panel builds the menu from the real row of l.worktreeId, in this order.
   const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
   assert.match(app, /snap\.lostLeads\?\.find\(\(l\) => `lost:\$\{l\.dispatchId\}` === id\)/, 'the contextmenu handler finds the lead by its pane key')
-  const menu = app.slice(app.indexOf('function lostMenu('), app.indexOf('function lostMenu(') + 900)
-  assert.match(menu, /restoreLeads\(\[l\.dispatchId\]\)/)
-  assert.match(menu, /restoreLeads\(restoreAll\.ids, restoreAll\.key\)/)
-  assert.ok(!/Priority|Remove worktree|Sleep|Open PR/.test(menu), 'no workspace actions: it stands for none')
+  const menu = app.slice(app.indexOf('function lostMenu('), app.indexOf('/** The menu a button opens with a click'))
+  assert.match(menu, /snap\?\.rows\.find\(\(r\) => r\.id === l\.worktreeId\)/)
+  const order = ['restoreLeads([l.dispatchId])', 'restoreLeads(restoreAll.ids', "'separator'", "chips: 'Priority'", 'Open PR #', "label: 'Dismiss'", 'Remove worktree'].map((t) => menu.indexOf(t))
+  assert.ok(order.every((i) => i >= 0) && order.every((i, k) => k === 0 || i > order[k - 1]), `menu order: ${order}`)
+  assert.match(menu, /sidebar\.dismissLead/)
+  assert.ok(!/Sleep/.test(menu), 'nothing to sleep: it has no terminal')
+})
+
+test('Dismiss is kept in the ledger: the lead leaves the snapshot, and no pruning or later write brings it back', async () => {
+  const runs = RUNS.map((r) => ({ id: r.id, terminal: r.coordinator_handle }))
+  const ctx = (ledger: LeadLedger) => ({ ledger, owners: OWNERS, coordinators: COORDINATORS, runs, live: LIVE })
+  const all = lostLeadsOf(await found(), ctx({}))
+  const gone = all.find((l) => l.dispatchId === 'ctx_9526d848b6a9')!
+  const ledger = markDismissed({}, [gone], '2026-11-30')
+  assert.equal(ledger[gone.dispatchId].dismissedAt, '2026-11-30')
+  assert.equal(ledger[gone.dispatchId].seen, '2026-11-30', 'stamped today, so it outlives the 3-day window')
+  assert.equal(ledger[gone.dispatchId].title, gone.title, 'a lead never seen live still gets a full entry')
+  // The snapshot skips it, and Restore all N no longer counts it.
+  const after = lostLeadsOf(await found(), ctx(ledger))
+  assert.equal(after.length, all.length - 1)
+  assert.ok(!after.some((l) => l.dispatchId === gone.dispatchId))
+  const sibling = after.find((l) => l.coordinator === gone.coordinator)
+  if (sibling) assert.equal(lostMenuPlan(sibling, after, 'x').restoreAll?.ids.includes(gone.dispatchId) ?? false, false)
+  const acme = (leads: LostLead[]) => leads.filter((l) => l.coordinator === gone.coordinator).length
+  assert.equal(acme(after), acme(all) - 1, 'Restore all counts one fewer')
+  // A fresh read of Orca (a worker restart) honours the ledger too.
+  assert.ok(!(await findLostLeads(fakeOrca(), ledger, recovered, NOW)).some((f) => f.dispatchId === gone.dispatchId))
+  // Pruning: three days on the entry is still there (and still dismissed); a refresh with live leads keeps it.
+  const kept = rememberLeads([], { paneOf: new Map(), runs: [], attemptOf: new Map() }, ledger, '2026-12-03')
+  assert.equal(kept, null, 'nothing to prune within the window: the ledger is unchanged')
+  // Only after 30 days is it forgotten (long past the window, so it cannot resurface).
+  const pruned = rememberLeads([], { paneOf: new Map(), runs: [], attemptOf: new Map() }, ledger, '2027-01-05')!
+  assert.deepEqual(Object.keys(pruned), [])
+  // A live-lead refresh rewriting an entry keeps dismissedAt.
+  const withEntry = { ...ledger, [gone.dispatchId]: { ...ledger[gone.dispatchId], paneKey: 'p' } }
+  assert.equal(rememberLeads([], { paneOf: new Map(), runs: [], attemptOf: new Map() }, withEntry, '2026-11-30'), null)
+  // Dismissing an already known lead keeps what the ledger knows of it.
+  const known: LeadLedger = { x: { dispatchId: 'x', runId: 'r', taskId: 't', coordinator: 'acme', coordinatorHandle: 'term_c', coordinatorPane: 'tab:l', title: 'T', agentType: 'claude', path: '/p', paneKey: 'pk', orcaSession: 's', seen: '2026-11-20' } }
+  assert.deepEqual(markDismissed(known, [lead('x', 'acme')], '2026-11-30').x, { ...known.x, seen: '2026-11-30', dismissedAt: '2026-11-30' })
+  // The sidebar request is wired in the worker, and Remove worktree drops the leads lost in that worktree.
+  const worker = readFileSync(new URL('./worker.ts', import.meta.url).pathname, 'utf8')
+  assert.match(worker, /orca\.panels\.handle\('sidebar\.dismissLead'/)
+  const removal = worker.slice(worker.indexOf("handle('sidebar.removeWorktree'"), worker.indexOf("handle('sidebar.removeWorktree'") + 900)
+  assert.match(removal, /result\.removed[\s\S]*l\.worktreeId === workspaceId/)
 })
