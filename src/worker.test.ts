@@ -2184,6 +2184,7 @@ test('a standalone chat on caca is held, then shows under You after the pass', a
   const unlinked = await load(federation({ host: () => ({ workers: [] }) }))
   const seen = new Map([[LEAD_KEY, 100]])
   assert.ok(main.heldRemotePanes([LEAD_KEY], seen, 50, 105).has(LEAD_KEY))
+  assert.equal(main.heldRemotePanes([LEAD_KEY], seen, 100, 105).size, 0) // a pass that started in the same ms as the sighting read it
   assert.equal(leadOf(rowsHeld(unlinked, main.heldRemotePanes([LEAD_KEY], seen, 101, 130))).coordinator, 'you')
 })
 

@@ -414,7 +414,13 @@ export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], 
 /** How long a just-seen paired-host agent waits for an ownership read before it shows anyway. */
 export const REMOTE_HOLD_MS = 30_000
 /** Tests: a snapshot test that does not exercise the hold sets `ms` to 0. */
-export const remoteHold = { ms: REMOTE_HOLD_MS }
+export const remoteHold: { ms: number; /** Tests: a fake clock. */ now: () => number; /** Tests: a fake scheduler; returns a cancel. */ later: (fn: () => void, ms: number) => () => void } = {
+  ms: REMOTE_HOLD_MS,
+  now: () => Date.now(),
+  later: (fn, ms) => { const t = setTimeout(fn, ms); (t as { unref?: () => void }).unref?.(); return () => clearTimeout(t) }
+}
+/** Tests: what runs the lineage's `orca` reads (null: the real CLI) and where the coordinators are read from. */
+export const lineageSeam: { run: ReturnType<typeof orcaRunner> | null; coordinatorRoot: string; /** Called when a pass has stored its result. */ passed: (() => void) | null } = { run: null, coordinatorRoot: COORDINATOR_HOME, passed: null }
 
 /** Pure: the re-keyed panes of every agent on the paired hosts' rows. */
 export const remotePaneKeys = (remote: RemoteHosts | null): string[] =>
@@ -427,13 +433,14 @@ export const hasUnseenPane = (panes: string[], known: ReadonlySet<string>): bool
  * Pure: the paired-host panes to keep out of the snapshot for now. An agent first seen at `firstSeen`
  * is held until a lineage pass that started after that moment has completed (`lineageStartedAt`: when
  * the last completed pass started, 0 before any), or `REMOTE_HOLD_MS` from first seen. An agent already
- * visible (first seen before the last completed pass started) is never held again.
+ * visible (first seen before the last completed pass started) is never held again. A pass that started in
+ * the same millisecond as the first sighting counts as after it (refreshLineage runs right after).
  */
 export function heldRemotePanes(panes: string[], firstSeen: ReadonlyMap<string, number>, lineageStartedAt: number, now: number, holdMs = REMOTE_HOLD_MS): Set<string> {
   const held = new Set<string>()
   for (const p of panes) {
     const at = firstSeen.get(p)
-    if (at !== undefined && lineageStartedAt <= at && now - at < holdMs) held.add(p)
+    if (at !== undefined && lineageStartedAt < at && now - at < holdMs) held.add(p)
   }
   return held
 }
@@ -907,6 +914,36 @@ let lineageLoading = false
 let lineageStartedAt = 0
 /** When each paired-host agent pane was first seen (heldRemotePanes); entries of panes that are gone are dropped. */
 const remoteFirstSeen = new Map<string, number>()
+/** The redraw due when the oldest held agent's cap runs out (heldRemotePanes), so it shows at once. */
+let holdRedraw: { at: number; cancel: () => void } | null = null
+/** A lineage pass started before a reset must not land after it. */
+let lineageGen = 0
+
+/** Schedules `onLoaded` for the earliest cap deadline among `held` (nothing held: cancels); one timer at a time. */
+function scheduleHoldRedraw(held: ReadonlySet<string>, onLoaded: () => void): void {
+  let at = Infinity
+  for (const p of held) at = Math.min(at, (remoteFirstSeen.get(p) ?? Infinity) + remoteHold.ms)
+  if (holdRedraw && holdRedraw.at === at) return
+  holdRedraw?.cancel()
+  holdRedraw = null
+  if (at === Infinity) return
+  const cancel = remoteHold.later(() => { holdRedraw = null; onLoaded() }, Math.max(0, at - remoteHold.now()))
+  holdRedraw = { at, cancel }
+}
+
+/** Tests: forget the lineage, first sightings and the pending redraw. */
+export function resetRemoteHold(): void {
+  lineageGen++
+  lineage = { dispatcherOf: new Map(), paneOf: new Map() }
+  splitEvidence = undefined
+  lineageAt = 0
+  lineageLoading = false
+  lineageStartedAt = 0
+  lineagePanes = new Set()
+  remoteFirstSeen.clear()
+  holdRedraw?.cancel()
+  holdRedraw = null
+}
 
 /** Agent panes that existed when the lineage last loaded: a new one may be a freshly started worker. */
 let lineagePanes = new Set<string>()
@@ -929,25 +966,28 @@ export const automationPolling: { startAfterMs: number; run: HostRun | null; on:
 
 function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string[], roots: ReturnType<typeof splitRoots>, includeRemote = false): void {
   const unseen = hasUnseenPane(panes, lineagePanes)
-  if (lineageLoading || Date.now() - lineageAt < (unseen ? 10_000 : 60_000)) return
+  if (lineageLoading || remoteHold.now() - lineageAt < (unseen ? 10_000 : 60_000)) return
   lineageLoading = true
-  const startedAt = Date.now()
+  const startedAt = remoteHold.now()
+  const gen = lineageGen
   const seen = new Set(panes)
-  const run = orcaRunner(ORCA_BIN)
+  const run = lineageSeam.run ?? orcaRunner(ORCA_BIN)
   Promise.all([loadLineage(run, Date.now(), false, { includeRemote }), readSplitEvidence(run, roots).catch(() => undefined)])
     .then(([next, split]) => {
+      if (gen !== lineageGen) return
       splitEvidence = split
       lineagePanes = seen
       lineage = next
-      lineageAt = Date.now()
+      lineageAt = remoteHold.now()
       lineageStartedAt = startedAt
       onLoaded()
+      lineageSeam.passed?.()
     })
     .catch((e: Error) => {
       if (splitEvidence) { splitEvidence = undefined; onLoaded() }
       orca.log(`coordinator lineage failed: ${e.message}`)
     })
-    .finally(() => (lineageLoading = false))
+    .finally(() => { if (gen === lineageGen) lineageLoading = false })
 }
 
 /**
@@ -1002,7 +1042,7 @@ export async function snapshot(
   /** The paired hosts as last polled (src/hosts.ts); never probes. Null: no paired host, no `hosts` and no remote rows. */
   remote: () => RemoteHosts | null = () => hostPoller?.view() ?? null
 ): Promise<Snapshot> {
-  const onDisk = readCoordinators()
+  const onDisk = readCoordinators(lineageSeam.coordinatorRoot)
   const coordinators: Coordinator[] = onDisk.map(({ key, name, repos, look, linearTeams, bots, sessions, sessionNotice, dir }) => ({ key, name, repos, look, linearTeams, bots, sessions, sessionNotice, handover: handoverStatus(dir), members: sessions?.members.map((m) => ({ ...m, agent: null })), workspaceId: null as string | null, session: null as AgentInfo | null, active: false }))
   try {
     refreshMemory(allRows, onLineage)
@@ -1016,7 +1056,7 @@ export async function snapshot(
     const roots = splitRoots(worktrees, onDisk.map(c => c.dir))
     const paired = remote()
     const remotePanes = remotePaneKeys(paired)
-    const seenAt = Date.now()
+    const seenAt = remoteHold.now()
     for (const p of remotePanes) if (!remoteFirstSeen.has(p)) remoteFirstSeen.set(p, seenAt)
     for (const p of [...remoteFirstSeen.keys()]) if (!remotePanes.includes(p)) remoteFirstSeen.delete(p)
     refreshLineage(orca, onLineage, [...allRows.flatMap(r => r.agents.map(a => a.paneKey)), ...remotePanes], roots, paired !== null)
@@ -1085,7 +1125,9 @@ export async function snapshot(
     // Off: no bots at all, so the section, bot chats in Up next, the counts and summaries see none (bot rows stay out of `rows`).
     const bots = botsOn ? botsOf(botRows, coordinators, botData, (line) => orca.log(line)) : undefined
     // Paired hosts' rows come after this machine's; everything above (owners, sessions, bots, capacity) saw local rows only.
-    const remoteRows = withoutHeld(remoteRowsOf(paired, localPs, onDisk, lineage, owners, store.summaries, listed), heldRemotePanes(remotePanes, remoteFirstSeen, lineageStartedAt, Date.now(), remoteHold.ms))
+    const held = heldRemotePanes(remotePanes, remoteFirstSeen, lineageStartedAt, remoteHold.now(), remoteHold.ms)
+    scheduleHoldRedraw(held, onLineage)
+    const remoteRows = withoutHeld(remoteRowsOf(paired, localPs, onDisk, lineage, owners, store.summaries, listed), held)
     return {
       rows: remoteRows.length ? [...rows, ...remoteRows] : rows, source: 'cli', capacity: capacityOf(all, pressureLevel()), coordinators, ready: lineageAt > 0, ...(bots !== undefined ? { bots } : {}),
       ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {})
@@ -2388,6 +2430,8 @@ export function requestReload(
 }
 
 export function deactivate(): void {
+  holdRedraw?.cancel()
+  holdRedraw = null
   for (const dispose of disposers.splice(0)) dispose()
 }
 
