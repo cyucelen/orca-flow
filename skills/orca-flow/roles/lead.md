@@ -305,6 +305,24 @@ their state and PR. The sidebar draws builds under their umbrella.
   your `worker_done` when you finish (Finishing the workstream).
 - Ask the user directly in your own chat, as every lead does.
 
+## When you lose your coordinator link
+
+Your dispatch is bound to the terminal process you started in. When that process exits (a stop, a
+closed tab, an Orca restart) and you run again in a new terminal, you are unlinked: `ask`, `check`
+and `send` fail with `dispatch_inactive` or `consumer_fenced`. When that happens, or you notice you
+were resumed in a new terminal:
+
+- Tell the user in one line, in your frame: you lost your coordinator link, and the sidebar
+  relinks you once you are idle (your coordinator must be open).
+- Never `run-create` or `run-use`: that makes you the coordinator of a Run of your own.
+- Until then, you can still reach your coordinator with a status note to its Run:
+  `orca orchestration send --to run:<your run id> --type status --subject "..." --body "..."`.
+- Keep working with the user, and end your turn so you show idle.
+
+Once relinked, a message "Your coordinator link was restored" arrives with a new preamble: use its
+IDs from then on. Nothing else changes; still send no `worker_done` until the user says the work
+is done.
+
 ## Without a coordinator
 
 If the user started this chat themselves (no Task or Dispatch id), you have no coordinator:

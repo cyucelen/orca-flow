@@ -263,7 +263,22 @@ starts none. A lead whose coordinator is asleep opens that coordinator first (cl
 one whose coordinator no longer holds its run asks you to run `orca-flow resume` in that coordinator.
 If Orca cannot reopen the conversation it starts a fresh lead with a summary of the earlier work, and
 the row says so. Leads abandoned more than 3 days ago are not offered. Which coordinator and run
-each lead belongs to is recorded while it is live, in `~/.orca-flow/leads.json`.
+each lead belongs to is recorded while it is live, in `~/.orca-flow/leads.json`. A lead that was
+stopped or whose tab was closed is offered the same way ("This lead was stopped", "This lead's
+terminal was closed"), unless its task moved on: dispatched again, or completed or failed. Then its
+coordinator decides.
+
+**Leads that lost their coordinator link.** An Orca dispatch is bound to one terminal process. When
+a lead's process exits and its conversation runs again in a new terminal (`claude --resume`, Resume
+on its Asleep row), it has no dispatch and cannot reach its coordinator. The sidebar recognises it
+by its provider conversation and, once it is idle, relinks it: it mails the lead's old dispatch from
+its coordinator, and Orca binds a new dispatch to the terminal the lead runs in and types the new
+IDs into it. Until then its row says "Unlinked" and why: it relinks when idle, its coordinator is
+asleep (open it), its coordinator no longer holds its run (run `orca-flow resume` there), its task
+moved on (its coordinator decides), or the last relink failed (with Orca's error; it tries again
+later, waiting longer each time). Resume on an Asleep lead row uses the same mail when its
+coordinator is open, so the lead comes back linked; otherwise it resumes without its link and says
+why.
 
 **PR number.** An open PR's number is colored by its CI checks: red when they failed, yellow while
 they run, green when they passed. A merged PR is purple; closed and draft PRs are grey.
@@ -539,7 +554,7 @@ before publication; an old session's card is not shown as a new Codex conversati
 - `~/.orca-flow/cards/`: a card per worktree (priority, goal), written by coordinators.
 - `~/.orca-flow/config.json`: your settings, if you change any (see [Settings](#settings)).
 - `~/.orca-flow/format-misses.jsonl`: one line per message that missed the message frame.
-- `~/.orca-flow/leads.json`: each live lead's coordinator, run, task and title, kept 30 days, so a lead Orca closes in a restart can be placed and restored.
+- `~/.orca-flow/leads.json`: each live lead's coordinator, run, task, title, provider conversation and every dispatch it ran under (`links`, `restoredAs`), kept 30 days, so a lead whose process exits can be placed, restored and relinked.
 - `~/.orca-flow/umbrellas.json`: which lead is linked under which [umbrella lead](#umbrella-leads), by dispatch id and Orca session; a link not seen with both leads open for 30 days is dropped.
 - `~/.orca-flow/goals/`: one JSON file per goal (`<id>.json`), written by you in the panel and by agents with `orca-flow goal`.
 - `~/.orca-flow/sweep/<coordinator>.json`: when a cleanup batch was offered, and the worktrees you kept (at which HEAD).
