@@ -10,6 +10,7 @@ import { SPEED_UI_KEY, speedUiOf, tokenSpeedSection } from '../token-speed-view.
 import type { UsageMetric } from '../analytics-view.ts'
 import type { AnalyticsView, AnalyticsWindow, LostLead } from '../protocol.ts'
 import type { SpeedRange, TokenSpeedWire } from '../token-speed.ts'
+import type { LostLeadRow } from '../lost-leads.ts'
 import { decodeLinear, DEFAULT_DISPLAY, FILTERS, GROUP_NAME, GROUPS, HIDEABLE, LINEAR_MARK, LINEAR_UI_KEY, linearUiOf, sendTargets, SORT_NAME, SORTS, STATE_NAME, toggleProject, viewOf, type Display, type LinearFilter } from '../linear.ts'
 import { accessLine, approvalSummary, versionDelta } from '../approval.ts'
 import { pressGate } from './press.ts'
@@ -364,7 +365,7 @@ document.addEventListener('click', (event) => {
   if (d.resume && d.workspace) { void resumeAsleep(d.workspace, d.resume); return }
   if (d.restore) { void restoreLeads([d.restore]); return }
   if (d.reattachLost) { void reattachLead({ dispatchId: d.reattachLost }); return }
-  if (d.restoreAll && snap) { void restoreLeads((snap.lostLeads ?? []).filter((l) => l.coordinator === d.restoreAll && !l.movedOn).map((l) => l.dispatchId), `restore:${d.restoreAll}`); return }
+  if (d.restoreAll && snap) { void restoreLeads((snap.lostLeads as LostLeadRow[] ?? []).filter((l) => l.coordinator === d.restoreAll && !l.movedOn && !l.checking).map((l) => l.dispatchId), `restore:${d.restoreAll}`); return }
   if (d.coordinator) {
     if (toastEl.contains(el)) hideToast()
     void wake(d.coordinator)
@@ -1230,7 +1231,7 @@ function lostMenu(l: LostLead): MenuItem[] {
   const row = snap?.rows.find((r) => r.id === l.worktreeId)
   const { head, restoreAll, workspace: ws } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []), row)
   const items: MenuItem[] = [
-    'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) }
+    'restore' in head ? { label: head.fresh ? 'Restore (may start fresh)' : 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) }
       : 'reattach' in head ? { label: 'Reattach', icon: 'restart', run: () => void reattachLead({ dispatchId: l.dispatchId }) }
       : { header: esc(head.cantRestore), tip: head.tip },
     ...(restoreAll ? [{ label: `Restore all ${restoreAll.ids.length} leads`, icon: 'restart', run: () => void restoreLeads(restoreAll.ids, restoreAll.key) }] : []),
