@@ -1470,9 +1470,17 @@ const reviewPr = ({ a, row }        ) =>
 /** No saved conversation id: why an Asleep row cannot be clicked (resumeIdOf in worker.ts). */
 export const NO_RESUME_ID = 'Asleep: no saved conversation id was recorded for it, so it cannot be resumed'
 
+/** What the right-click menu of an Asleep row leads with (agentMenu in panel/app.ts): its Resume, or why there is none. */
+export const NO_RESUME_MENU = "Can't resume: no saved conversation"
+export function asleepMenuHead(row              )                                                                {
+  if (!asleep(row)) return null
+  return row.resumeId ? { resume: true } : { cantResume: NO_RESUME_MENU, tip: NO_RESUME_ID }
+}
+
 /**
  * What a click on an agent opens: its workspace and, when its terminal is known, its own tab. An
- * Asleep row resumes its exact conversation, or is disabled with the reason when no id is verified.
+ * Asleep row resumes its exact conversation, or is aria-disabled (not `disabled`, which would swallow
+ * the right-click that opens its menu) with the reason when no id is verified.
  * A coordinator's own ask, or its current session's ask once that chat is closed, opens the
  * coordinator as its tree row does (waking it).
  */
@@ -1480,7 +1488,7 @@ const openAttrs = (p        , coordinators                = []) =>
   // One Orca lists (openId) opens by its row id: the worker opens it by that id, or says where it opens if Orca refuses.
   p.row.host ? (p.row.openId ? `data-open="${esc(p.row.id)}"` : `aria-disabled="true" data-tip="${esc(remoteTip(p.row))}"`)
   : p.row.lostLead ? `data-restore="${esc(p.row.lostLead.dispatchId)}" data-tip="${esc(lostTip(p.row.lostLead, coordinatorName(p.row.lostLead.coordinator, coordinators)))}"`
-  : asleep(p.row) ? (p.row.resumeId ? `data-resume="${esc(p.a.paneKey)}" data-workspace="${esc(p.row.id)}" data-tip="Asleep: click to resume this conversation"` : `disabled data-tip="${esc(NO_RESUME_ID)}"`)
+  : asleep(p.row) ? (p.row.resumeId ? `data-resume="${esc(p.a.paneKey)}" data-workspace="${esc(p.row.id)}" data-tip="Asleep: click to resume this conversation"` : `aria-disabled="true" data-tip="${esc(NO_RESUME_ID)}"`)
   : p.row.coordinator && p.row.coordinatorMember && p.row.liveTerminals === 0 ? `data-coordinator="${esc(p.row.coordinator)}"`
   : !p.a.terminal && (p.row.coordinatorMember || p.row.folderOf) ? 'disabled data-tip="Exact session unavailable"' : p.row.coordinator && !p.row.coordinatorMember ? `data-coordinator="${esc(p.row.coordinator)}"` : `data-open="${esc(p.row.id)}"${p.a.terminal ? ` data-terminal="${esc(p.a.terminal)}"` : ''}`
 

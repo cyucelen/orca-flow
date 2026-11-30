@@ -3,7 +3,7 @@ import { askKey } from './coordinator-sessions.ts'
 import { assert, test } from 'orca/testing'
 import { readFileSync } from 'node:fs'
 import type { AgentInfo, AgentSummary, HostView, LinearData, LinearIssue, Snapshot, WorkspaceRow } from './protocol.ts'
-import { hostChip, hostsCard, localView, roomFor, upNextOrder, type UiState, adoptionWarning, explainError, failedStatus, ownershipRefusal, wakeDisplay, coordinatorOrder, LINEAR_ROWS, askingRows, askKindOf, BRANCH_COLORS, nodeOf, branchColor, character, laneColor, chatDigit, chatTargets, colorSlots, esc, emptyUi, faceOf, fitLabel, textWidth, finishedAgents, freeLooks, gaugesOf, prBadge, render, updateButton } from './view.ts'
+import { asleepMenuHead, NO_RESUME_ID, hostChip, hostsCard, localView, roomFor, upNextOrder, type UiState, adoptionWarning, explainError, failedStatus, ownershipRefusal, wakeDisplay, coordinatorOrder, LINEAR_ROWS, askingRows, askKindOf, BRANCH_COLORS, nodeOf, branchColor, character, laneColor, chatDigit, chatTargets, colorSlots, esc, emptyUi, faceOf, fitLabel, textWidth, finishedAgents, freeLooks, gaugesOf, prBadge, render, updateButton } from './view.ts'
 import type { CockpitStats } from './protocol.ts'
 import { pressGate } from './panel/press.ts'
 import { openerToggle } from './panel/opener.ts'
@@ -1750,4 +1750,22 @@ test("a caca row Orca lists here (openId) opens like a local one: its row, Up ne
   // Without one, the same row keeps the refusal and its button text, and takes no shortcut.
   noMatch(render(hosted(caca()), ui()).main, /data-open="remote:/)
   assert.ok(chatTargets(hosted(caca())).every((t) => !('workspaceId' in t) || !t.workspaceId.startsWith('remote:')))
+})
+
+test('an Asleep row stays right-clickable: aria-disabled without a resume id, data-resume with one; the menu leads with Resume or the reason', () => {
+  const sleeper = (pane: string, over: Partial<WorkspaceRow> = {}) => row('folder:shop', 'shop', [agent(pane, `Sleeper ${pane}`, 'done', { live: false })], { folderOf: 'shop', main: true, liveTerminals: 0, ...over })
+  const withId = sleeper('with-id', { resumeId: 'provider-id' })
+  const noId = sleeper('no-id')
+  const q = (rows: WorkspaceRow[], query: string) => render({ ...snap, rows }, { ...emptyUi(), query }).main
+  // Found by search, where an Asleep row always shows (the tree draws it only while it leads open workers).
+  assert.match(q([withId], 'sleeper'), /data-resume="with-id" data-workspace="folder:shop"[^>]*data-tip="Asleep: click to resume this conversation"/)
+  assert.match(q([noId], 'sleeper'), new RegExp(`aria-disabled="true" data-tip="${NO_RESUME_ID}"`))
+  assert.ok(!/\sdisabled[\s>]/.test(q([noId], 'sleeper')), 'a disabled button would swallow the right-click')
+  assert.ok(!q([noId], 'sleeper').includes('data-resume='), 'and a click resumes nothing')
+  assert.deepEqual(asleepMenuHead(withId), { resume: true })
+  assert.deepEqual(asleepMenuHead(noId), { cantResume: "Can't resume: no saved conversation", tip: NO_RESUME_ID })
+  assert.equal(asleepMenuHead(row('wt', 'shop', [agent('awake', 'Awake', 'working')])), null, 'an awake row has no Resume line')
+  const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
+  assert.match(app, /asleepMenuHead\(row\)/, 'agentMenu leads with it')
+  assert.match(app, /resumeAsleep\(row\.id, a\.paneKey\)/, 'Resume runs what the row click runs')
 })

@@ -83,8 +83,14 @@ const germany = agent('germany', 'claude', 'Germany shift scheduling rule set te
 const keep = agent('keep', 'claude', 'Orca Flow agent state loss', { coordinator: 'orca-flow', dispatch: 'open', model: { source: 'seen', name: 'Opus 5.5' } })
 const lostFixture = { ...fixture, coordinators: [lostCoord('acme', acmeMain), lostCoord('orca-flow', flowMain)], lostLeads,
   rows: [row('folder:acme', germany, { repo: 'acme', path: '/fixture/acme', folderOf: 'acme', branch: null, main: true, lastActivityAt: T - 9 * MIN }), row('flow:keep', keep, { repo: 'orca-flow', lastActivityAt: T - 2 * MIN })] }
+// ?asleep=1: the ?lost=1 fixture plus two Asleep leads under acme (a closed conversation: liveTerminals 0, no
+// terminal), each still leading an open worker (the tree draws a sleeping lead only then): one with a saved
+// provider id (resumeId, a click resumes it) and one without, beside the awake and lost rows.
+const sleepy = (pane, title, resumeId) => row('folder:acme', agent(pane, 'claude', title, { live: false, state: 'done', terminal: null, coordinator: 'acme', dispatch: 'open', model: { source: 'seen', name: 'Opus 5.5' }, summary: { title, goal: '', since: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: 1 } }), { repo: 'acme', path: '/fixture/acme', folderOf: 'acme', branch: null, main: true, liveTerminals: 0, lastActivityAt: T - 3 * 60 * MIN, ...(resumeId ? { resumeId } : {}) })
+const under = (pane, lead, title) => row(`flow:${pane}`, agent(pane, 'codex', title, { coordinator: 'acme', leadPane: lead, parentPane: lead, dispatch: 'open', model: { source: 'seen', name: 'GPT-6.2-Astra' } }), { repo: 'acme', lastActivityAt: T - 4 * MIN })
+const asleepFixture = { ...lostFixture, rows: [...lostFixture.rows, sleepy('sleep-id', 'Sleeping lead with a saved id', 'provider-sleep-id'), under('w-id', 'sleep-id', 'Worker under the resumable lead'), sleepy('sleep-noid', 'Sleeping lead without an id'), under('w-noid', 'sleep-noid', 'Worker under the id-less lead')] }
 const bridge = `<script>
-const fixture = new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
+const fixture = new URLSearchParams(location.search).has('asleep') ? ${JSON.stringify(asleepFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
 const listeners = new Map();
 window.previewCalls = [];

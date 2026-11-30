@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 
-import { goalsOn, asleep, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
+import { goalsOn, asleep, asleepMenuHead, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators,               } from '../goals-view.js'
 
@@ -298,7 +298,9 @@ document.addEventListener('click', (event) => {
     return
   }
   const el = (event.target           ).closest             ('[data-open],[data-resume],[data-restore],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
-  if (!el) return
+  // An aria-disabled row (an Asleep one with no saved conversation id) keeps its tooltip and menu, and does nothing on click.
+  // An automation's Open last run without a known place is aria-disabled too, but its click says why (below).
+  if (!el || (el.closest('[aria-disabled="true"]') && !('autoLast' in el.dataset))) return
   const d = el.dataset
   // Automations: a row opens its card, the fold lines open and close, the card's buttons act, Open (last) run opens its workspace.
   if (d.auto) { ui.automationOpen = ui.automationOpen === d.auto ? null : d.auto; draw(); return }
@@ -665,6 +667,7 @@ const MI                         = {
   open: '<path d="M7 17 17 7M8 7h9v9"/>',
   flag: '<path d="M5 21V4m0 0h11l-2 4 2 4H5"/>',
   pr: '<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 15.8V9a3 3 0 0 0-3-3h-4m0 0 2.5-2.5M11 6l2.5 2.5"/>',
+  play: '<path d="M8 5.5v13l10-6.5Z"/>',
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/>',
   trash: '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
   shuffle: '<path d="M3 7h3c4 0 5 10 9 10h6m-3-3 3 3-3 3M3 17h3c1.5 0 2.5-1.3 3.4-3M14.6 10C15.5 8.3 16.5 7 18 7h3m-3-3 3 3-3 3"/>',
@@ -894,8 +897,11 @@ function remoteAgentMenu(row              , a           )             {
 
 function agentMenu(row              , a           )             {
   const target = `agent:${a.paneKey}`
-  // Clicking the row already opens it, so the menu holds only what a click can't do.
+  // Clicking an awake row already opens it, so its menu holds only what a click can't do. An Asleep row
+  // leads with the click's Resume (resumeAsleep), or says why there is none.
+  const head = asleepMenuHead(row)
   const items             = [
+    ...(head ? ['resume' in head ? { label: 'Resume', icon: 'play', run: () => void resumeAsleep(row.id, a.paneKey) } : { header: esc(head.cantResume), tip: head.tip }, 'separator'         ] : []),
     {
       chips: 'Priority', icon: 'flag',
       options: LEVELS.map(([p, word]) => ({

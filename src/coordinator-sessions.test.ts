@@ -3,7 +3,7 @@ import { associateSession, askKey, resumeExactMember, bindLaunched, resumeIdFor,
 import { assignCoordinators, coordinatorSession, readCoordinators, scaffoldCoordinator, updateCoordinatorSessions, writeCoordinatorSessions } from './coordinators.ts'
 import { closedMemberTerminal, foldCoordinatorFolders, fromPs, livePanes, openAgent, openNthChat, resumeFolderConversation, statusOf, summaryAgents } from './worker.ts'
 import { nextTarget } from './rank.ts'
-import { askingRows, asleep, character, chatTargets, colorOf, emptyUi, finishedAgents, NO_RESUME_ID, render, upNextOrder, wakeView } from './view.ts'
+import { askingRows, asleep, asleepMenuHead, NO_RESUME_MENU, character, chatTargets, colorOf, emptyUi, finishedAgents, NO_RESUME_ID, render, upNextOrder, wakeView } from './view.ts'
 import { closeSessions } from './cockpit.ts'
 import type { AgentSummary, AskType, Coordinator, CoordinatorSessions } from './protocol.ts'
 import { readFileSync } from 'node:fs'
@@ -1415,6 +1415,8 @@ test('a closed folder conversation is one asleep row with the exact resume id; t
   const found = render({ rows: visible, coordinators, source: 'cli', capacity: null }, { ...emptyUi(), query: 'odin 3' }).main
   assert.match(found, /data-resume="stand:1" data-workspace="folder:ayn-odin"/, 'a search still finds it and resumes it exactly')
   assert.ok(!found.includes('Exact session unavailable'))
+  assert.deepEqual(asleepMenuHead(row), { resume: true }, 'its right-click menu leads with Resume')
+  assert.ok(!/\sdisabled[\s>]/.test(found.slice(found.indexOf('data-resume'))), 'and the row is no disabled button')
 })
 
 test('an Asleep row offers no Sleep: not in Sleep all, not among the chat shortcuts, not in its menu', () => {
@@ -1473,8 +1475,11 @@ test('a closed folder conversation with no verified id is disabled with the reas
     assert.equal(visible.length, 1)
     assert.equal(visible[0].resumeId, undefined)
     const html = render({ rows: visible, coordinators, source: 'cli', capacity: null }, { ...emptyUi(), query: 'odin' }).main
-    assert.ok(html.includes(`disabled data-tip="${NO_RESUME_ID}"`))
+    // aria-disabled, never `disabled`: a disabled button swallows the right-click that opens its menu.
+    assert.ok(html.includes(`aria-disabled="true" data-tip="${NO_RESUME_ID}"`))
+    assert.ok(!/\sdisabled[\s>]/.test(html.slice(html.indexOf('class="item'))), 'not a disabled button')
     assert.ok(!html.includes('data-resume='))
+    assert.deepEqual(asleepMenuHead(visible[0]), { cantResume: NO_RESUME_MENU, tip: NO_RESUME_ID })
     const { io, calls } = resumeHost()
     const out = await resumeFolderConversation(visible, { workspaceId: 'folder:ayn-odin', pane: visible[0].agents[0].paneKey }, io, new Map())
     assert.deepEqual([out.ok, calls.resume.length], [false, 0])
