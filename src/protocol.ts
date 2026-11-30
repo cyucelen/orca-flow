@@ -812,7 +812,7 @@ declare module 'orca' {
     /** Resumes a closed folder conversation (an Asleep row) by its exact provider id; `starting`: it still starts, shown. */
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean; /** Resumed, but without its coordinator link: why. */ note?: string } }
     /** Removes a worktree after re-checking that it is clean and its PR merged. */
-    'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[] } }
+    'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean } }
     /** Creates its folder, instructions and empty membership; first click chooses/starts a provider. */
     'sidebar.createCoordinator': { input: { name: string; look: Look }; output: { ok: boolean; error?: string } }
     /** Sets a workstream's priority on its card (null clears it); Up next re-ranks. */

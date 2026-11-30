@@ -280,7 +280,7 @@ test('cockpit stats: heaviest by memory, finished sessions with their terminals'
 
 test('remove refuses what it cannot verify, before running any command', async () => {
   const [row] = main.fromPs([{ identity: { key: 'gone' }, displayName: 'gone', repo: 'shop', agents: [] }])
-  assert.deepEqual(await removeWorktree(async () => ({}), row), { removed: false, reason: 'main checkout' })
+  assert.deepEqual(await removeWorktree(async () => ({}), row), { removed: false, reason: 'no checkout path' }, 'not a main checkout, so never called one')
   assert.deepEqual(await removeWorktree(async () => ({}), undefined), { removed: false, reason: 'workspace not found' })
 })
 
@@ -1250,11 +1250,111 @@ test('unavailable PR status is reported with dirty files and can be explicitly w
   const path = await scratchCheckout(true)
   const [row] = main.fromPs([{ identity: { key: 'n' }, displayName: 'n', repo: 'shop', path, branch: 'refs/heads/me/n', agents: [{ paneKey: 't:1', state: 'done' }] }])
   const refused = removalRun(['t:1'])
-  assert.deepEqual(await removeWorktree(refused.run, row), { removed: false, reason: 'PR status unknown', branch: 'me/n', dirty: ['notes.md'] })
+  assert.deepEqual(await removeWorktree(refused.run, row), { removed: false, reason: 'PR status unknown', waivable: true, branch: 'me/n', dirty: ['notes.md'] })
   assert.deepEqual(refused.calls, [], 'nothing closed or removed')
   const forced = removalRun(['t:1'])
   assert.deepEqual(await removeWorktree(forced.run, row, true), { removed: true })
   assert.deepEqual(forced.calls, ['terminal list', 'terminal close term-t:1', 'worktree rm --force'])
+})
+
+/**
+ * A real clone of a bare "remote" named `acme`, whose default branch is main. Returns the clone and
+ * a helper for git commands in it; the clone is on a detached HEAD at `at` (default: remote main).
+ */
+async function detachedClone(opts: { at?: 'main' | 'ahead'; dirty?: boolean; defaultRef?: boolean; branch?: 'main' | 'master' } = {}) {
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { execFileSync } = await import('node:child_process')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const base = mkdtempSync(join(tmpdir(), 'det-'))
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' })
+  const trunk = opts.branch ?? 'main'
+  const remote = join(base, 'remote.git')
+  execFileSync('git', ['init', '-q', '--bare', `--initial-branch=${trunk}`, remote], { encoding: 'utf8' })
+  const clone = join(base, 'clone')
+  execFileSync('git', ['init', '-q', `--initial-branch=${trunk}`, clone], { encoding: 'utf8' })
+  git(clone, 'remote', 'add', 'acme', remote)
+  writeFileSync(join(clone, 'a.txt'), '1')
+  git(clone, 'add', '.')
+  git(clone, 'commit', '-q', '-m', 'one')
+  git(clone, 'push', '-q', 'acme', trunk)
+  if (opts.defaultRef !== false) git(clone, 'remote', 'set-head', 'acme', trunk)
+  git(clone, 'checkout', '-q', '--detach')
+  if (opts.at === 'ahead') {
+    writeFileSync(join(clone, 'a.txt'), '2')
+    git(clone, 'commit', '-q', '-am', 'two')
+  }
+  if (opts.dirty) writeFileSync(join(clone, 'notes.md'), 'draft')
+  const [row] = main.fromPs([{ identity: { key: 'det' }, displayName: 'detached', repo: 'shop', path: clone, branch: null, agents: [{ paneKey: 't:1', state: 'done' }] }])
+  return { row, clone, git }
+}
+
+test('a detached worktree whose commit is on a remote main, with nothing uncommitted, is removed with no extra prompt', async () => {
+  const { checkRemovable, removeWorktree } = await import('./cockpit.ts')
+  // acme/HEAD points at acme/main; and again with no default ref, via the acme/master fallback.
+  for (const opts of [{}, { defaultRef: false }, { branch: 'master' as const, defaultRef: false }]) {
+    const { row } = await detachedClone(opts)
+    assert.equal(row.branch, null)
+    assert.deepEqual(await checkRemovable(row), { ok: true }, JSON.stringify(opts))
+    const { calls, run } = removalRun(['t:1'])
+    assert.deepEqual(await removeWorktree(run, row), { removed: true }, 'no force needed')
+    assert.deepEqual(calls, ['terminal list', 'terminal close term-t:1', 'worktree rm'])
+  }
+})
+
+test('a detached worktree whose commit is not on main is refused with a waivable reason; force removes it', async () => {
+  const { removeWorktree } = await import('./cockpit.ts')
+  const { row } = await detachedClone({ at: 'ahead' })
+  const refused = removalRun(['t:1'])
+  assert.deepEqual(await removeWorktree(refused.run, row), { removed: false, reason: 'commit not on main', waivable: true })
+  assert.deepEqual(refused.calls, [], 'nothing closed or removed')
+  const forced = removalRun(['t:1'])
+  assert.deepEqual(await removeWorktree(forced.run, row, true), { removed: true })
+  assert.deepEqual(forced.calls, ['terminal list', 'terminal close term-t:1', 'worktree rm --force'])
+})
+
+test('a detached worktree with uncommitted files is waivable, whether or not its commit is on main', async () => {
+  const { removeWorktree } = await import('./cockpit.ts')
+  for (const [at, reason] of [['main', 'uncommitted changes'], ['ahead', 'commit not on main']] as const) {
+    const { row } = await detachedClone({ at, dirty: true })
+    const refused = removalRun(['t:1'])
+    assert.deepEqual(await removeWorktree(refused.run, row), { removed: false, reason, waivable: true, dirty: ['notes.md'] }, at)
+    assert.deepEqual(refused.calls, [])
+    const forced = removalRun(['t:1'])
+    assert.deepEqual(await removeWorktree(forced.run, row, true), { removed: true }, at)
+    assert.deepEqual(forced.calls, ['terminal list', 'terminal close term-t:1', 'worktree rm --force'])
+  }
+})
+
+test('a detached worktree with no remote main to compare against asks instead of removing', async () => {
+  const { checkRemovable } = await import('./cockpit.ts')
+  const path = await scratchCheckout(false)
+  const [row] = main.fromPs([{ identity: { key: 'lone' }, displayName: 'lone', repo: 'shop', path, branch: null, agents: [] }])
+  assert.equal((await checkRemovable(row)).reason, 'commit not on main', 'unborn HEAD in a repo with no remotes')
+})
+
+test('only a main checkout is called one; force never waives it, and other refusals read plainly', async () => {
+  const { checkRemovable, removeWorktree } = await import('./cockpit.ts')
+  const { run, calls } = removalRun([])
+  const [mainRow] = main.fromPs([{ identity: { key: 'm' }, displayName: 'main', repo: 'shop', isMainWorktree: true, path: '/w/main', branch: null, agents: [] }])
+  for (const force of [false, true]) {
+    assert.deepEqual(await removeWorktree(run, mainRow, force), { removed: false, reason: 'main checkout' }, `force=${force}`)
+  }
+  assert.deepEqual(calls, [])
+  const attached = main.fromPs([{ identity: { key: 'm2' }, displayName: 'main', repo: 'shop', isMainWorktree: true, path: '/w/main', branch: 'refs/heads/main', agents: [] }])[0]
+  assert.equal((await checkRemovable(attached)).reason, 'main checkout')
+  // Everything else, with or without a branch or a path, never says "main checkout".
+  const { row: detached } = await detachedClone({ at: 'ahead', dirty: true })
+  const noPath = main.fromPs([{ identity: { key: 'np' }, displayName: 'np', repo: 'shop', branch: null, agents: [] }])[0]
+  const notGit = main.fromPs([{ identity: { key: 'ng' }, displayName: 'ng', repo: 'shop', path: '/nonexistent/dir', branch: null, agents: [] }])[0]
+  const reasons: string[] = []
+  for (const row of [detached, noPath, notGit]) {
+    for (const force of [false, true]) reasons.push(String((await removeWorktree(async () => ({}), row, force)).reason))
+  }
+  assert.ok(reasons.every((r) => r !== 'main checkout'), reasons.join(' | '))
+  assert.deepEqual(await removeWorktree(run, noPath, true), { removed: false, reason: 'no checkout path' }, 'a missing path is not waivable')
+  assert.deepEqual(await removeWorktree(run, notGit, true), { removed: false, reason: 'not a git checkout' })
+  assert.deepEqual(calls, [])
 })
 
 test('a development folder never links the skill; the installed copy preserves an unowned dangling link', async () => {

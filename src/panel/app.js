@@ -966,14 +966,14 @@ function showUmbrellaPicker(a           )       {
 async function removeWorktree(row              , target        )                {
   // A worktree can hold several chats; say they all go with it.
   const chats = row.agents.length > 1 ? `Removes ${row.name} and its ${row.agents.length} chats. Their sessions end` : 'Its sessions end'
-  if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted. The branch is kept.`, 'Remove'))) return
+  if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted.${row.branch ? ' The branch is kept.' : ''}`, 'Remove'))) return
   const remove = (force         ) => orca.plugin.request('sidebar.removeWorktree', { workspaceId: row.id, force }, { timeoutMs: 200_000 })
   // Set by the first try when what stands in the way can be waived.
   let waivable = null
   await inline(target, 'Removing…', 'Removed', async () => {
     const r = await remove(false)
-    if (!r.removed && r.branch && r.reason) {
-      waivable = { reason: r.reason, branch: r.branch, dirty: r.dirty ?? [] }
+    if (!r.removed && r.reason && (r.waivable || r.branch)) {
+      waivable = { reason: r.reason, branch: r.branch ?? null, dirty: r.dirty ?? [] }
       return { ok: true }
     }
     return r
@@ -986,8 +986,10 @@ async function removeWorktree(row              , target        )                
   const lost = dirty.length ? ` Uncommitted changes will be lost: ${files}.` : ''
   const warning = reason === 'PR status unknown' ? `Could not verify the PR status for branch ${branch}.`
     : reason === 'PR head differs' ? `The merged PR has a different head commit from branch ${branch}.`
-    : reason === 'PR not merged' ? `No merged PR was found for branch ${branch}.` : ''
-  const body = `${warning}${lost} The branch and its commits are kept.`.trim()
+    : reason === 'PR not merged' ? `No merged PR was found for branch ${branch}.`
+    : reason === 'commit not on main' ? 'No branch is checked out, and its commit is not on main.' : ''
+  const kept = branch ? ' The branch and its commits are kept.' : reason === 'commit not on main' ? ' Its commit is lost unless another branch or tag holds it.' : ''
+  const body = `${warning}${lost}${kept}`.trim()
   // Losing work is never remembered: this one always asks.
   if (await confirmAction('remove-anyway', `Remove ${row.name} anyway?`, body, 'Remove anyway', 'trash', 'danger', false))
     await inline(target, 'Removing…', 'Removed', () => remove(true))

@@ -93,18 +93,52 @@ async function mergedPr(path: string, branch: string, linked: WorkspaceRow['pr']
   }
 }
 
-/** Check both PR and dirty files before closing sessions, so one confirmation names both risks. */
+/**
+ * Whether HEAD is already part of the repository's main branch on a remote. It reads the remote
+ * default refs (refs/remotes/<remote>/HEAD, e.g. acme/HEAD -> acme/main), else <remote>/main or
+ * <remote>/master, and fetches nothing: a stale ref can only make it answer no, and then we ask.
+ */
+async function headOnRemoteMain(path: string, command: typeof sh): Promise<boolean> {
+  const listed = await command('git', ['for-each-ref', '--format=%(refname)\t%(symref)', 'refs/remotes'], path)
+  if (!listed.ok) return false
+  const defaults = new Set<string>()
+  const fallbacks = new Set<string>()
+  for (const line of listed.out.split('\n')) {
+    const [ref, target = ''] = line.split('\t')
+    if (!ref) continue
+    if (/^refs\/remotes\/[^/]+\/HEAD$/.test(ref)) { if (target) defaults.add(target) }
+    else if (/^refs\/remotes\/[^/]+\/(main|master)$/.test(ref)) fallbacks.add(ref)
+  }
+  // A remote with a default ref is judged by it alone; the fallbacks cover remotes without one.
+  const covered = new Set([...defaults].map((t) => t.split('/')[2]))
+  const refs = [...defaults, ...[...fallbacks].filter((r) => !covered.has(r.split('/')[2]))]
+  for (const ref of refs) {
+    if ((await command('git', ['merge-base', '--is-ancestor', 'HEAD', ref], path)).ok) return true
+  }
+  return false
+}
+
+/**
+ * Check both PR and dirty files before closing sessions, so one confirmation names both risks. A
+ * worktree with no branch (a detached HEAD) has no PR to ask about: it is safe when nothing is
+ * uncommitted and its commit is already on a remote's main branch.
+ */
 export async function checkRemovable(row: WorkspaceRow, command = sh): Promise<MergeCheck> {
-  if (row.main || !row.path || !row.branch) return { ok: false, reason: 'main checkout' }
+  if (row.main) return { ok: false, reason: 'main checkout' }
+  if (!row.path) return { ok: false, reason: 'no checkout path' }
   const status = await command('git', ['status', '--porcelain'], row.path)
   if (!status.ok) return { ok: false, reason: 'not a git checkout' }
   const dirty = status.out.split('\n').filter((l) => l.trim()).map((l) => l.slice(3).trim())
-  const merge = await mergedPr(row.path, row.branch, row.pr, command)
+  const merge = row.branch ? await mergedPr(row.path, row.branch, row.pr, command)
+    : await headOnRemoteMain(row.path, command) ? { ok: true } : { ok: false, reason: DETACHED_UNMERGED }
   if (!dirty.length) return merge
   return { ...merge, ok: false, reason: merge.ok ? 'uncommitted changes' : merge.reason, dirty }
 }
 
-const WAIVABLE = new Set(['PR not merged', 'PR head differs', 'PR status unknown', 'uncommitted changes'])
+/** A detached HEAD whose commit no remote main branch holds: removing it could lose that commit. */
+const DETACHED_UNMERGED = 'commit not on main'
+
+const WAIVABLE = new Set(['PR not merged', 'PR head differs', 'PR status unknown', 'uncommitted changes', DETACHED_UNMERGED])
 
 /** Merge checks are slow (network); remember them for ten minutes. */
 const mergedCache = new Map<string, { at: number; result: Awaited<ReturnType<typeof checkRemovable>> }>()
@@ -208,7 +242,7 @@ export async function sleepRemote(run: Run, rows: WorkspaceRow[], hosts: HostVie
  * Re-checks right before removing: the worktree may have changed since the cockpit opened. Only an
  * agent mid-turn (Orca's working state) stops it; an idle, asking or blocked one is closed first.
  */
-export async function removeWorktree(run: Run, row: WorkspaceRow | undefined, force = false): Promise<{ removed: boolean; reason?: string; branch?: string; dirty?: string[] }> {
+export async function removeWorktree(run: Run, row: WorkspaceRow | undefined, force = false): Promise<{ removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean }> {
   if (!row) return { removed: false, reason: 'workspace not found' }
   if (row.folderOf) return { removed: false, reason: "a coordinator's folder is never removed" }
   // The sidebar hides removal while an agent works; this catches one that started since.
@@ -221,6 +255,7 @@ export async function removeWorktree(run: Run, row: WorkspaceRow | undefined, fo
   const waived = !check.ok && force && canWaive
   if (!check.ok && !waived) return {
     removed: false, reason: check.reason,
+    ...(canWaive ? { waivable: true } : {}),
     ...(canWaive && row.branch ? { branch: row.branch } : {}),
     ...(check.dirty ? { dirty: check.dirty } : {})
   }
