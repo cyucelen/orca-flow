@@ -404,36 +404,135 @@ function getCard(args) {
 
 // ---------- resume ----------
 
-/**
- * Pure: of Orca's runs, the ones this coordinator should take back. A run is coordinated from a
- * terminal; when the coordinator slept, that terminal closed. Orca still records the folder a
- * closed terminal ran in, so a run whose closed terminal ran in this folder, and that still has
- * workers, is this coordinator's. Leads Orca abandoned in a restart count: their terminals are
- * retained, and restoring them (the sidebar's Restore) needs this coordinator to hold their run.
- * Exported for tests.
- */
-export function runsToResume({ runs, me, here, live, dirOf, activeWorkers }) {
-  return runs.filter((r) => {
-    const h = r.coordinator_handle
-    return h && h !== me && !live.has(h) && dirOf(h) === here && activeWorkers(r.id) > 0
-  })
-}
-
-/**
- * Pure: the folder a run's coordinator terminal ran in. Orca's record of it (`terminal show`) is
- * gone after Orca restarts (the handle is stale), so the coordinator whose recorded session
- * terminals (coordinator.json `sessions`) include it says. Exported for tests.
- */
-export function dirOfHandle(handle, { shown, coordinators }) {
-  const dir = shown?.worktreePath || shown?.worktreeId?.split('::')[1]
-  if (dir) return dir
-  return coordinators.find((c) => c.sessions?.members?.some((m) => m.terminals?.includes(handle) || m.bindings?.some((b) => b.terminal === handle)))?.dir ?? null
-}
+/** Task statuses that are still open work: the run's coordinator must hold the run for them. */
+export const OPEN_TASK_STATUSES = ['ready', 'blocked', 'dispatched', 'pending']
 
 /** Pure: a run's workers Orca abandoned in a restart: their terminal was gone when it came back, and is still retained for them. */
-export const lostWorkers = (workers) => workers.filter((w) => w.state === 'abandoned' && w.terminalState === 'retained')
+export const lostWorkers = (workers) => workers.filter((w) => (w.state ?? w.workerState) === 'abandoned' && w.terminalState === 'retained')
 
-/** Takes back the runs this coordinator's earlier sessions coordinated (Orca only lets a terminal claim a run itself). */
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/**
+ * Pure: the open work a run still has: workers whose terminal is not released (live, or retained
+ * for a Restore after a restart) and tasks that are not settled. `text` says it in words.
+ */
+export function openWorkOf(workers = [], tasks = []) {
+  const kept = workers.filter((w) => w.terminal && w.terminalState !== 'released')
+  const lost = lostWorkers(kept).length
+  const byStatus = {}
+  for (const t of tasks) if (OPEN_TASK_STATUSES.includes(t.status)) byStatus[t.status] = (byStatus[t.status] ?? 0) + 1
+  const taskCount = Object.values(byStatus).reduce((a, b) => a + b, 0)
+  const parts = [
+    ...(kept.length ? [`${plural(kept.length, 'worker')}${lost ? ` (${lost} closed by a restart)` : ''}`] : []),
+    ...OPEN_TASK_STATUSES.filter((s) => byStatus[s]).map((s) => `${byStatus[s]} ${s} task${byStatus[s] === 1 ? '' : 's'}`)
+  ]
+  return { workers: kept.length, lost, tasks: byStatus, total: kept.length + taskCount, text: parts.join(', ') || 'no open work' }
+}
+
+/**
+ * Pure: a `worker-list` row (concise or `--full`) as resume reads it. `lead`: started by its run's
+ * coordinator and kept open (how leads are started), as the sidebar's lead ledger tells them apart.
+ */
+export const workerOf = (w) => ({
+  dispatchId: w.dispatchId, taskId: w.taskId, terminal: w.terminal ?? w.agentTerminalHandle ?? null, terminalState: w.terminalState ?? null,
+  state: w.state ?? w.workerState ?? null, lead: w.resource?.retainedReason === 'user_requested' && !w.projection?.parent?.taskId
+})
+
+/** Every terminal a coordinator's saved sessions ran in (coordinator.json `sessions.members[].terminals` and `bindings`). */
+export const savedTerminals = (c) => new Set((c?.sessions?.members ?? []).flatMap((m) => [...(m.terminals ?? []), ...(m.bindings ?? []).map((b) => b.terminal)]).filter(Boolean))
+
+/**
+ * Pure: which of Orca's runs (newest first) this coordinator takes back, and why each other one is
+ * not. A run is this coordinator's when its coordinator terminal is one of this coordinator's saved
+ * session terminals (coordinator.json, read directly: the terminal is gone after a restart), or,
+ * for a terminal no saved coordinator session lists, when Orca's record of that closed terminal
+ * (`shown`, called only then) says it ran in this folder. A run another coordinator's sessions ran
+ * is never taken. It is taken back while it has open work (openWorkOf: live or retained workers, or
+ * ready, blocked, dispatched or pending tasks), not only live workers: a lead that exited leaves a
+ * ready task. `here` is this coordinator's folder; `coordinators` carry real folder paths.
+ *
+ * Returns `take` (the newest qualifying run, or null), `others` (more qualifying runs) and `skipped`
+ * ({ run, why, mine }: `mine` when it is this coordinator's run all the same).
+ */
+export function resumePlan({ runs, me, here, live, coordinators, shown, openWork }) {
+  const self = coordinators.find((c) => c.dir === here)
+  const mine = savedTerminals(self)
+  const ownerOf = (h) => coordinators.find((c) => c !== self && savedTerminals(c).has(h))
+  const rows = runs.map((run) => {
+    const h = run.coordinator_handle
+    if (!h) return { run, why: 'no coordinator terminal' }
+    if (h === me) return { run, why: 'already bound to this terminal', mine: true }
+    if (live.has(h)) return { run, why: `held by the live terminal ${h}${mine.has(h) ? ' (another session of this coordinator): run `orca orchestration run-use` there, or close it first' : ''}`, mine: mine.has(h) }
+    const other = ownerOf(h)
+    let from
+    if (mine.has(h)) {
+      if (other) return { run, why: `its terminal ${h} is listed by both this coordinator and ${other.name ?? other.key}: not taken` }
+      from = `${h}, a saved session of this coordinator`
+    } else {
+      if (other) return { run, why: `${other.name ?? other.key}'s (its saved session ran ${h})` }
+      const dir = shown(h)
+      if (!dir) return { run, why: `coordinated from ${h}, which no saved coordinator session lists and Orca no longer knows` }
+      if (dir !== here) return { run, why: `coordinated from ${h} in ${dir}` }
+      from = `${h}, which ran in this folder`
+    }
+    const work = openWork(run.id)
+    if (!work.total) return { run, why: `this coordinator's (from ${from}), but it has no open work`, mine: true }
+    return { run, take: true, from, work }
+  })
+  const taken = rows.filter((r) => r.take)
+  return { take: taken[0] ?? null, others: taken.slice(1), skipped: rows.filter((r) => !r.take) }
+}
+
+/**
+ * Pure: the "Nothing to resume" text: why no run qualified. Runs of this coordinator are named one by
+ * one; the rest are counted by reason.
+ */
+export function nothingToResume(plan, total) {
+  if (!total) return 'Nothing to resume: Orca lists no runs. Right after Orca starts its run list may still be loading: run `orca-flow resume` again in a minute.'
+  const named = plan.skipped.filter((s) => s.mine)
+  const rest = plan.skipped.filter((s) => !s.mine)
+  const counts = new Map()
+  for (const s of rest) {
+    const key = s.why.startsWith('no coordinator') ? 'have no coordinator terminal'
+      : s.why.startsWith('held by') ? 'are held by another live terminal'
+      : s.why.includes('no saved coordinator session lists') ? "come from terminals no saved coordinator session lists and Orca no longer knows"
+      : 'belong to other coordinators'
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return [
+    `Nothing to resume: none of the ${plural(total, 'run')} Orca lists is this coordinator's with open work.`,
+    ...named.map((s) => `  ${s.run.id}  ${s.run.objective ?? ''}: ${s.why}`),
+    ...(counts.size ? [`Other runs: ${[...counts].map(([k, n]) => `${n} ${k}`).join('; ')}.`] : []),
+    ...(named.length ? [] : ["If this coordinator's run is not named above, check that coordinator.json lists its old terminal under sessions.members[].terminals, or bind it by hand: orca orchestration run-use --id <run>"])
+  ].join('\n')
+}
+
+/**
+ * Pure: what to do about each piece of the taken run's interrupted work, from its workers, tasks and
+ * the lead ledger (leads.json): a lead closed by a restart whose conversation is known continues it
+ * (Restore); one whose conversation is not recorded may start fresh, so its task is named too; a
+ * ready task nothing runs is started again with `--task` (never a second time while it runs).
+ */
+export function recoveryLines({ workers = [], tasks = [], ledger = {} }) {
+  const lines = []
+  const leadOf = (taskId) => Object.values(ledger).find((e) => e?.taskId === taskId && !e.restoredAs && !e.dismissedAt)
+  const lost = lostWorkers(workers)
+  for (const w of lost) {
+    const lead = ledger[w.dispatchId] ?? leadOf(w.taskId)
+    const name = lead?.title ? `${lead.title} (${w.dispatchId})` : w.dispatchId
+    if (lead?.conversation) lines.push(`  ${name}: closed by the restart; its conversation is known, so Restore continues it. Click it under this coordinator in the Orca Flow sidebar (or Restore all).`)
+    else lines.push(`  ${name}: closed by the restart; its conversation was not recorded, so Restore asks Orca to reopen it and Orca may start it fresh with a summary. To start it from its task instead: orca-flow dispatch --role ${lead || w.lead ? 'lead' : 'worker'} --task ${w.taskId}`)
+  }
+  const running = new Set(workers.filter((w) => w.terminal && w.terminalState !== 'released').map((w) => w.taskId))
+  for (const t of tasks.filter((t) => t.status === 'ready' && !running.has(t.id))) {
+    const lead = leadOf(t.id)
+    const ranAsLead = lead || workers.some((w) => w.taskId === t.id && w.lead)
+    lines.push(`  ${t.title ? `${t.title} (${t.id})` : t.id}: ready, and nothing runs it${lead ? ` (its lead ${lead.dispatchId} exited)` : ''}. Start it once: orca-flow dispatch --role ${ranAsLead ? 'lead' : 'worker'} --task ${t.id}`)
+  }
+  return lines
+}
+
+/** Takes back the run this coordinator's earlier sessions coordinated (Orca only lets a terminal claim a run itself). */
 function resume() {
   const me = process.env.ORCA_TERMINAL_HANDLE
   if (!me) throw new Error('run this from your coordinator session in Orca')
@@ -446,6 +545,7 @@ function resume() {
     return true
   }
   if (alreadyBound()) return
+  const real = (dir) => (dir && existsSync(dir) ? realpathSync(dir) : dir)
   const here = realpathSync(process.cwd())
   const tryOrca = (args) => {
     try {
@@ -455,28 +555,31 @@ function resume() {
     }
   }
   const live = new Set((orca(['terminal', 'list']).terminals ?? []).map((t) => t.handle))
-  const workers = new Map()
-  const listed = (run) => {
-    if (!workers.has(run)) workers.set(run, tryOrca(['orchestration', 'worker-list', '--run', run])?.workers ?? [])
-    return workers.get(run)
+  const cache = new Map()
+  const read = (key, args, field) => {
+    if (!cache.has(key)) cache.set(key, tryOrca(args)?.[field] ?? [])
+    return cache.get(key)
   }
-  const activeWorkers = (run) => listed(run).filter((w) => w.terminal && w.terminalState !== 'released').length
-  const coordinators = readCoordinators()
-  const dirOf = (handle) => {
-    const dir = dirOfHandle(handle, { shown: tryOrca(['terminal', 'show', '--terminal', handle])?.terminal, coordinators })
-    return dir && existsSync(dir) ? realpathSync(dir) : dir
-  }
-  // run-list is newest first. `run-use` keeps only the Run it names, so a terminal takes back one:
-  // the newest that still has workers. Any others are listed so you can switch to them.
-  const [take, ...others] = runsToResume({ runs: orca(['orchestration', 'run-list', '--limit', '30', '--full']).runs ?? [], me, here, live, dirOf, activeWorkers })
-  if (!take) return console.log('Nothing to resume.')
+  const workersOf = (run) => read(`w:${run}`, ['orchestration', 'worker-list', '--run', run, '--full'], 'workers').map(workerOf)
+  const tasksOf = (run) => read(`t:${run}`, ['orchestration', 'task-list', '--run', run], 'tasks')
+  const coordinators = readCoordinators().map((c) => ({ ...c, dir: real(c.dir) }))
+  const runs = orca(['orchestration', 'run-list', '--limit', '30', '--full']).runs ?? []
+  // run-list is newest first. `run-use` keeps only the run it names, so a terminal takes back one:
+  // the newest with open work. Any others are listed so you can take them in another terminal.
+  const plan = resumePlan({
+    runs, me, here, live, coordinators,
+    // Orca's record of a closed terminal, only for one no saved coordinator session lists.
+    shown: (h) => { const t = tryOrca(['terminal', 'show', '--terminal', h])?.terminal; return real(t?.worktreePath || t?.worktreeId?.split('::')[1] || null) },
+    openWork: (run) => openWorkOf(workersOf(run), tasksOf(run))
+  })
+  if (!plan.take) return console.log(nothingToResume(plan, runs.length))
   if (alreadyBound()) return
-  orca(['orchestration', 'run-use', '--id', take.id])
-  const line = (r) => `  ${r.id}  ${r.objective} (${activeWorkers(r.id)} worker${activeWorkers(r.id) > 1 ? 's' : ''})`
-  console.log(`Resumed coordinating:\n${line(take)}`)
-  const lost = lostWorkers(listed(take.id)).length
-  if (lost) console.log(`${lost} of its workers were closed when Orca restarted. Leads among them show asleep under this coordinator in the Orca Flow sidebar: click one (or Restore all) to bring it back on its own conversation.`)
-  if (others.length) console.log(`For each additional run, use a separate unbound coordinator terminal and run \`orca orchestration run-use --id <id>\` there:\n${others.map(line).join('\n')}`)
+  orca(['orchestration', 'run-use', '--id', plan.take.run.id])
+  const line = (r) => `  ${r.run.id}  ${r.run.objective ?? ''} (${r.work.text})`
+  console.log(`Resumed coordinating (its coordinator terminal was ${plan.take.from}):\n${line(plan.take)}`)
+  const recovery = recoveryLines({ workers: workersOf(plan.take.run.id), tasks: tasksOf(plan.take.run.id), ledger: readJson(join(DIR, 'leads.json'), {}) ?? {} })
+  if (recovery.length) console.log(`Interrupted work in it:\n${recovery.join('\n')}`)
+  if (plan.others.length) console.log(`For each additional run, use a separate unbound coordinator terminal and run \`orca orchestration run-use --id <id>\` there:\n${plan.others.map(line).join('\n')}`)
 }
 
 // ---------- summarizer ----------

@@ -1,12 +1,13 @@
 // node --test test/*.test.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { botDirectory, briefOf, decide, digest, dirOfHandle, formatBots, formatCapacity, formatQueue, lostWorkers, normalizePriority, roleOf, runsToResume } from '../skills/orca-flow/scripts/orca-flow.mjs'
+import { botDirectory, briefOf, decide, digest, formatBots, formatCapacity, formatQueue, lostWorkers, normalizePriority, nothingToResume, openWorkOf, recoveryLines, resumePlan, roleOf } from '../skills/orca-flow/scripts/orca-flow.mjs'
+import { fakeOrcaCli } from './fake-orca-cli.mjs'
 
 test('priority accepts levels and words, refuses anything else', () => {
   assert.equal(normalizePriority('now'), 'P0')
@@ -114,43 +115,155 @@ test('a dispatched worker is summarized from its brief, not the Orca preamble', 
   assert.doesNotMatch(d.turn, /worker_done/)
 })
 
-test('resume takes back only runs whose closed terminal ran in this folder and still have workers', () => {
+const coordinatorsFixture = [
+  { key: 'acme', name: 'acme', dir: '/c/acme', sessions: { members: [{ terminals: ['term_f25c19ed', 'term_1ac75815'], bindings: [{ terminal: 'term_bound_old' }] }] } },
+  { key: 'orca-flow', name: 'orca-flow', dir: '/c/orca-flow', sessions: { members: [{ terminals: ['term_1806655a'] }] } }
+]
+const work = (n) => ({ total: n, text: n ? `${n} ready task` : 'no open work' })
+
+test('resume plan: a saved session terminal finds the run from coordinator.json, without asking Orca about the dead handle', () => {
+  const asked = []
   const runs = [
-    { id: 'mine', coordinator_handle: 'old-here' },
-    { id: 'done', coordinator_handle: 'old-here-2' },
-    { id: 'other', coordinator_handle: 'old-there' },
-    { id: 'live', coordinator_handle: 'open' },
-    { id: 'bound', coordinator_handle: 'me' },
-    { id: 'unbound', coordinator_handle: null }
+    { id: 'run_ready', coordinator_handle: 'term_f25c19ed' },
+    { id: 'run_bound', coordinator_handle: 'term_bound_old' },
+    { id: 'run_done', coordinator_handle: 'term_1ac75815' },
+    { id: 'run_theirs', coordinator_handle: 'term_1806655a' },
+    { id: 'run_live', coordinator_handle: 'term_open' },
+    { id: 'run_here', coordinator_handle: 'term_new' },
+    { id: 'run_none', coordinator_handle: null },
+    { id: 'run_lost', coordinator_handle: 'term_unknown' }
   ]
-  const dirs = { 'old-here': '/c/alpha', 'old-here-2': '/c/alpha', 'old-there': '/c/main', open: '/c/alpha' }
-  const out = runsToResume({
-    runs, me: 'me', here: '/c/alpha', live: new Set(['open']),
-    dirOf: (h) => dirs[h], activeWorkers: (id) => (id === 'done' ? 0 : 1)
+  const plan = resumePlan({
+    runs, me: 'term_new', here: '/c/acme', live: new Set(['term_new', 'term_open']), coordinators: coordinatorsFixture,
+    // Orca would even say the other coordinator's terminal ran here: coordinator.json wins, and is never overridden.
+    shown: (h) => { asked.push(h); return h === 'term_1806655a' ? '/c/acme' : null },
+    openWork: (id) => work(id === 'run_done' ? 0 : 1)
   })
-  assert.deepEqual(out.map((r) => r.id), ['mine'])
+  assert.equal(plan.take.run.id, 'run_ready', 'a run with only a ready task is taken back')
+  assert.match(plan.take.from, /term_f25c19ed, a saved session of this coordinator/)
+  assert.deepEqual(plan.others.map((r) => r.run.id), ['run_bound'], 'a saved binding counts as the session terminal too')
+  assert.deepEqual(asked, ['term_unknown'], 'terminal show only for a handle no saved coordinator session lists')
+  const why = Object.fromEntries(plan.skipped.map((s) => [s.run.id, s.why]))
+  assert.match(why.run_done, /this coordinator's .* no open work/)
+  assert.match(why.run_theirs, /^orca-flow's/, "another coordinator's run is never taken")
+  assert.match(why.run_live, /held by the live terminal term_open/)
+  assert.match(why.run_here, /already bound to this terminal/)
+  assert.match(why.run_none, /no coordinator terminal/)
+  assert.match(why.run_lost, /no saved coordinator session lists and Orca no longer knows/)
 })
 
-test('resume after a restart: a stale coordinator handle is found by the session that ran it, and its lost leads count', () => {
-  // This morning: run_535f116edd5c was bound to term_f25c19ed, which Orca no longer knows after the restart.
-  const coordinators = [
-    { key: 'acme', dir: '/c/acme', sessions: { members: [{ terminals: ['term_f25c19ed', 'term_1ac75815'] }] } },
-    { key: 'orca-flow', dir: '/c/orca-flow', sessions: { members: [{ terminals: ['term_1806655a'] }] } }
-  ]
-  assert.equal(dirOfHandle('term_f25c19ed', { shown: null, coordinators }), '/c/acme')
-  assert.equal(dirOfHandle('term_f25c19ed', { shown: { worktreePath: '/c/other' }, coordinators }), '/c/other', "Orca's own record wins while it has one")
-  assert.equal(dirOfHandle('term_unknown', { shown: null, coordinators }), null)
+test("resume plan: a terminal no saved session lists is still found by Orca's record of its folder", () => {
+  const plan = resumePlan({ runs: [{ id: 'r', coordinator_handle: 'term_x' }], me: 'me', here: '/c/acme', live: new Set(), coordinators: coordinatorsFixture, shown: () => '/c/acme', openWork: () => work(1) })
+  assert.equal(plan.take.run.id, 'r')
+  const elsewhere = resumePlan({ runs: [{ id: 'r', coordinator_handle: 'term_x' }], me: 'me', here: '/c/acme', live: new Set(), coordinators: coordinatorsFixture, shown: () => '/c/main', openWork: () => work(1) })
+  assert.equal(elsewhere.take, null)
+  assert.match(elsewhere.skipped[0].why, /in \/c\/main/)
+})
+
+test('open work: live and retained workers and unsettled tasks count; released workers and settled tasks do not', () => {
   const workers = [
     { dispatchId: 'lead', state: 'abandoned', terminalState: 'retained', terminal: 't1' },
     { dispatchId: 'old', state: 'abandoned', terminalState: 'released', terminal: 't2' },
     { dispatchId: 'live', state: 'ready', terminalState: 'active', terminal: 't3' }
   ]
   assert.deepEqual(lostWorkers(workers).map((w) => w.dispatchId), ['lead'])
-  const out = runsToResume({
-    runs: [{ id: 'run_535f116edd5c', coordinator_handle: 'term_f25c19ed' }], me: 'term_new', here: '/c/acme', live: new Set(['term_new']),
-    dirOf: (h) => dirOfHandle(h, { shown: null, coordinators }), activeWorkers: () => lostWorkers(workers).length
+  const tasks = ['ready', 'blocked', 'dispatched', 'completed', 'failed', 'ready'].map((status, i) => ({ id: `t${i}`, status }))
+  const w = openWorkOf(workers, tasks)
+  assert.equal(w.total, 6)
+  assert.equal(w.text, '2 workers (1 closed by a restart), 2 ready tasks, 1 blocked task, 1 dispatched task')
+  assert.equal(openWorkOf([{ terminal: 't', terminalState: 'released' }], [{ status: 'completed' }]).total, 0)
+})
+
+test('nothing to resume is never unexplained', () => {
+  assert.match(nothingToResume({ skipped: [] }, 0), /Orca lists no runs.*again in a minute/s)
+  const text = nothingToResume({ skipped: [
+    { run: { id: 'run_a', objective: 'Ship' }, why: "this coordinator's (from term_a), but it has no open work", mine: true },
+    { run: { id: 'run_b' }, why: "orca-flow's (its saved session ran term_b)" },
+    { run: { id: 'run_c' }, why: 'no coordinator terminal' }
+  ] }, 3)
+  assert.match(text, /none of the 3 runs Orca lists/)
+  assert.match(text, /run_a  Ship: this coordinator's \(from term_a\), but it has no open work/)
+  assert.match(text, /Other runs: 1 belong to other coordinators; 1 have no coordinator terminal\./)
+})
+
+test('recovery lines: a known conversation is restored, an unknown one names its task, a ready task is started once with --task', () => {
+  const ledger = {
+    ctx_a: { dispatchId: 'ctx_a', taskId: 'task_a', title: 'Checkout lead', conversation: { agent: 'claude', id: 'c1' } },
+    ctx_b: { dispatchId: 'ctx_b', taskId: 'task_b', title: 'Pricing lead' },
+    ctx_c: { dispatchId: 'ctx_c', taskId: 'task_c', title: 'Exited lead' }
+  }
+  const workers = [
+    { dispatchId: 'ctx_a', taskId: 'task_a', state: 'abandoned', terminalState: 'retained', terminal: 't1' },
+    { dispatchId: 'ctx_b', taskId: 'task_b', state: 'abandoned', terminalState: 'retained', terminal: 't2' },
+    { dispatchId: 'ctx_c', taskId: 'task_c', state: 'failed', terminalState: 'released', terminal: 't3' }
+  ]
+  const tasks = [{ id: 'task_a', status: 'ready' }, { id: 'task_b', status: 'ready' }, { id: 'task_c', status: 'ready', title: 'Exited lead' }, { id: 'task_d', status: 'completed' }]
+  const lines = recoveryLines({ workers, tasks, ledger })
+  assert.equal(lines.length, 3, 'a lead kept for Restore is not offered a second start from its task')
+  assert.match(lines[0], /Checkout lead \(ctx_a\): .*conversation is known, so Restore continues it/)
+  assert.match(lines[1], /Pricing lead \(ctx_b\): .*not recorded.*may start it fresh.*orca-flow dispatch --role lead --task task_b/)
+  assert.match(lines[2], /Exited lead \(task_c\): ready, and nothing runs it \(its lead ctx_c exited\)\. Start it once: orca-flow dispatch --role lead --task task_c/)
+})
+
+/** A coordinator folder in a fixture HOME whose saved member ran `terminals`; returns the HOME and the folder. */
+function coordinatorHome(name, terminals) {
+  const home = mkdtempSync(join(tmpdir(), 'flow-resume-home-'))
+  const dir = join(home, 'orca', 'coordinators', name)
+  mkdirSync(dir, { recursive: true })
+  const member = { id: 'm1', workspaceId: `folder-${name}`, workspacePath: dir, orcaSession: `conv-${name}`, agentType: 'claude', title: name, paneKey: `tab-${name}:1`, terminals }
+  writeFileSync(join(dir, 'coordinator.json'), JSON.stringify({ name, repos: [name], sessions: { version: 1, current: 'm1', members: [member] } }))
+  return { home, dir: realpathSync(dir) }
+}
+const resumeCli = fileURLToPath(new URL('../skills/orca-flow/scripts/orca-flow.mjs', import.meta.url))
+const runResume = (fixture, orca, me) => spawnSync(process.execPath, [resumeCli, 'resume'], { cwd: fixture.dir, encoding: 'utf8', env: { ...process.env, ...orca.env, HOME: fixture.home, ORCA_FLOW_DIR: join(fixture.home, '.orca-flow'), ORCA_TERMINAL_HANDLE: me } })
+
+test('resume after an Orca restart (fake Orca): a dead coordinator terminal, a lead that exited and a ready task; taken back once', () => {
+  const fixture = coordinatorHome('acme', ['term_old'])
+  mkdirSync(join(fixture.home, '.orca-flow'), { recursive: true })
+  writeFileSync(join(fixture.home, '.orca-flow', 'leads.json'), JSON.stringify({ ctx_lead: { dispatchId: 'ctx_lead', runId: 'run_1', taskId: 'task_1', coordinator: 'acme', title: 'Checkout lead', seen: '2026-11-30' } }))
+  // As seen: the old coordinator terminal is in no `terminal list` and `terminal show` fails for it.
+  const orca = fakeOrcaCli({
+    terminals: [{ handle: 'term_new' }], failing: ['terminal show'],
+    runs: [{ id: 'run_other', objective: 'Theirs', coordinator_handle: 'term_gone' }, { id: 'run_1', objective: 'Ship the checkout', coordinator_handle: 'term_old' }],
+    workers: { run_1: [{ dispatchId: 'ctx_lead', taskId: 'task_1', agentTerminalHandle: 'term_lead', terminalState: 'released', workerState: 'failed', resource: { retainedReason: 'user_requested' } }] },
+    tasks: { run_1: [{ id: 'task_1', status: 'ready', title: 'Checkout lead' }] }
   })
-  assert.deepEqual(out.map((r) => r.id), ['run_535f116edd5c'], 'its lost leads keep the run resumable')
+  try {
+    const first = runResume(fixture, orca, 'term_new')
+    assert.equal(first.status, 0, first.stderr)
+    assert.match(first.stdout, /Resumed coordinating \(its coordinator terminal was term_old, a saved session of this coordinator\):\n  run_1  Ship the checkout \(1 ready task\)/)
+    assert.match(first.stdout, /Checkout lead \(task_1\): ready, and nothing runs it \(its lead ctx_lead exited\)\. Start it once: orca-flow dispatch --role lead --task task_1/)
+    assert.equal(orca.state().current, 'run_1')
+    assert.ok(!orca.calls().some((c) => c[0] === 'terminal' && c[1] === 'show' && c.includes('term_old')), 'the saved member is enough: the dead handle is not looked up')
+    // A second run of the same command: already bound, nothing changes.
+    const again = runResume(fixture, orca, 'term_new')
+    assert.match(again.stdout, /Already coordinating run_1\./)
+    assert.equal(orca.calls().filter((c) => c[1] === 'run-use').length, 1)
+  } finally { rmSync(fixture.home, { recursive: true }); rmSync(orca.dir, { recursive: true }) }
+})
+
+test("resume (fake Orca): another coordinator's run is never taken, and Nothing to resume says why", () => {
+  const fixture = coordinatorHome('acme', ['term_old'])
+  const other = join(fixture.home, 'orca', 'coordinators', 'mono')
+  mkdirSync(other, { recursive: true })
+  writeFileSync(join(other, 'coordinator.json'), JSON.stringify({ name: 'mono', repos: ['mono'], sessions: { version: 1, current: 'm', members: [{ id: 'm', workspaceId: 'w', workspacePath: other, orcaSession: 's', agentType: 'claude', title: 'mono', paneKey: 'p', terminals: ['term_mono'] }] } }))
+  const orca = fakeOrcaCli({
+    terminals: [{ handle: 'term_new' }],
+    // Even with Orca's record of the other coordinator's terminal pointing here, the saved sessions decide.
+    shown: { term_mono: { handle: 'term_mono', worktreePath: fixture.dir } },
+    runs: [{ id: 'run_mono', objective: 'Mono work', coordinator_handle: 'term_mono' }, { id: 'run_done', objective: 'Old work', coordinator_handle: 'term_old' }],
+    workers: { run_mono: [{ dispatchId: 'w', taskId: 't', terminal: 'term_w', terminalState: 'retained', state: 'abandoned' }] },
+    tasks: { run_mono: [{ id: 't', status: 'ready' }], run_done: [{ id: 'd', status: 'completed' }] }
+  })
+  try {
+    const out = runResume(fixture, orca, 'term_new')
+    assert.equal(out.status, 0, out.stderr)
+    assert.match(out.stdout, /Nothing to resume: none of the 2 runs Orca lists is this coordinator's with open work\./)
+    assert.match(out.stdout, /run_done  Old work: this coordinator's \(from term_old, a saved session of this coordinator\), but it has no open work/)
+    assert.match(out.stdout, /Other runs: 1 belong to other coordinators\./)
+    assert.equal(orca.state().current ?? null, null)
+    assert.ok(!orca.calls().some((c) => c[1] === 'run-use'))
+  } finally { rmSync(fixture.home, { recursive: true }); rmSync(orca.dir, { recursive: true }) }
 })
 
 test('resume preserves an existing binding and refuses an unreadable binding before searching for another run', () => {
