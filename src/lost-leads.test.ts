@@ -29,11 +29,14 @@ function fakeOrca(calls: string[][] = []) {
 
 const found = () => findLostLeads(fakeOrca(), {}, recovered, NOW)
 
-test('this morning: the five leads Orca abandoned and nobody continued are found, with recognisable titles', async () => {
+test('this morning: the five leads Orca abandoned and nobody continued are found, with recognisable titles, and the one whose tab was closed', async () => {
   const leads = await found()
-  assert.deepEqual(leads.map((l) => l.dispatchId).sort(), ['ctx_101c091b0a28', 'ctx_5155b5a99efb', 'ctx_854b9659323f', 'ctx_9526d848b6a9', 'ctx_a2b1f05b1c5e'],
+  assert.deepEqual(leads.map((l) => l.dispatchId).sort(), ['ctx_101c091b0a28', 'ctx_3e275e45d0e5', 'ctx_5155b5a99efb', 'ctx_854b9659323f', 'ctx_9526d848b6a9', 'ctx_a2b1f05b1c5e'],
     'ctx_9f52fe54104f (BOU-3971) is left out: its coordinator already continued it as ctx_f0739aeba70a')
   const by = Object.fromEntries(leads.map((l) => [l.dispatchId, l]))
+  // Its terminal closed by the operator (process_exited) just before the restart: offered too, as closed.
+  assert.equal(by.ctx_3e275e45d0e5.cause, 'closed')
+  for (const id of ['ctx_101c091b0a28', 'ctx_5155b5a99efb', 'ctx_854b9659323f', 'ctx_9526d848b6a9', 'ctx_a2b1f05b1c5e']) assert.equal(by[id].cause, 'restart', id)
   assert.equal(by.ctx_854b9659323f.title, 'DES-326 AI chat course editor prototype', 'the recovery file’s title')
   assert.equal(by.ctx_854b9659323f.agentType, 'claude')
   // "Codex ready" says nothing: the task's title is used instead.
@@ -78,7 +81,7 @@ test('placement: each lead shows under the coordinator that ran it, with or with
   const leads = await found()
   const runs = RUNS.map((r) => ({ id: r.id, terminal: r.coordinator_handle }))
   const coord = (owners: typeof OWNERS, ledger: LeadLedger = {}) => Object.fromEntries(placeAll(leads, { ledger, owners, coordinators: COORDINATORS, runs, live: LIVE }).map((l) => [l.dispatchId, l.coordinator]))
-  const expected = { ctx_101c091b0a28: 'acme', ctx_5155b5a99efb: 'orca-flow', ctx_854b9659323f: 'acme', ctx_9526d848b6a9: 'acme', ctx_a2b1f05b1c5e: 'acme' }
+  const expected = { ctx_101c091b0a28: 'acme', ctx_3e275e45d0e5: 'acme', ctx_5155b5a99efb: 'orca-flow', ctx_854b9659323f: 'acme', ctx_9526d848b6a9: 'acme', ctx_a2b1f05b1c5e: 'acme' }
   assert.deepEqual(coord(OWNERS), expected, 'by the remembered owners of their Orca sessions')
   assert.deepEqual(coord({}), expected, 'no memory: by the coordinator session whose terminal ran their run')
   assert.equal(coord(OWNERS, { ctx_854b9659323f: { coordinator: 'isola' } as LeadLedger[string] }).ctx_854b9659323f, 'isola', 'the ledger wins')
@@ -202,7 +205,7 @@ test('the hand-saved recovery files are read by pane', () => {
 test('the sidebar: lost leads show asleep under their coordinators, a click restores one, Restore all per coordinator', async () => {
   const runs = RUNS.map((r) => ({ id: r.id, terminal: r.coordinator_handle }))
   const lostLeads = lostLeadsOf(await found(), { ledger: {}, owners: OWNERS, coordinators: COORDINATORS, runs, live: LIVE }, new Set(['ctx_9526d848b6a9']))
-  assert.equal(lostLeads.length, 4, 'a lead restored here is left out until Orca’s next read')
+  assert.equal(lostLeads.length, 5, 'a lead restored here is left out until Orca’s next read')
   const snap: Snapshot = {
     rows: [], source: 'cli', capacity: null, ready: true, lostLeads,
     coordinators: COORDINATORS.map((c) => ({ key: c.key, name: c.key, repos: [], workspaceId: `folder:${c.key}`, session: null }))
@@ -213,7 +216,7 @@ test('the sidebar: lost leads show asleep under their coordinators, a click rest
     assert.ok(section(l.coordinator).includes(`data-restore="${l.dispatchId}"`), `${l.dispatchId} under ${l.coordinator}`)
     assert.ok(section(l.coordinator).includes(l.title.replace(/&/g, '&amp;')), l.title)
   }
-  assert.match(section('acme'), /data-restore-all="acme"[^>]*>.*Restore all 3 leads/)
+  assert.match(section('acme'), /data-restore-all="acme"[^>]*>.*Restore all 4 leads/)
   assert.ok(!section('orca-flow').includes('data-restore-all'), 'one lead: no Restore all')
   assert.ok(!section('isola').includes('data-restore'), 'isola lost none')
   assert.match(section('acme'), /Asleep · Restore/)

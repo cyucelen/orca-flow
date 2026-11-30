@@ -16,6 +16,13 @@
 // nothing reads Orca's databases. The CLI does not say whether Orca kept the conversation's resume
 // session; a receipt that says `started_fresh` is how we learn it did not.
 //
+// The same mail relinks a lead whose process exited some other way (worker-stop, a closed tab) and that
+// runs again in a new terminal with no dispatch (`claude --resume`, the sidebar's Resume): when that
+// conversation already runs in an Orca terminal, Orca binds a new dispatch to that terminal and types
+// the new preamble into it (`delivery: follow_up`); otherwise it reopens it (`reopened`). That is
+// Relink (unlinkedCandidates → relinkDecision → relinkLead). The ledger keeps each lead's provider
+// conversation and every dispatch it ran under, so a lead is recognised in any terminal.
+//
 // Placement: a lead shows under the coordinator the ledger (LEADS_FILE, written while it was live)
 // names, else the one the remembered owners name for its Orca session, else the coordinator whose
 // session ran its run, else the coordinator whose folder it ran in.
@@ -24,7 +31,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Attempt, CoordinatorInfo, Lineage, Owners } from './coordinators.ts'
 import { writeJsonFile } from './coordinators.ts'
-import type { Capacity, LostLead, RestoreOutcome, WorkspaceRow } from './protocol.ts'
+import type { Capacity, LostLead, RestoreOutcome, Unlinked, WorkspaceRow } from './protocol.ts'
 
 /** Which coordinator and run each lead belongs to, and what Restore needs, recorded while it is live. */
 export const LEADS_FILE = join(homedir(), '.orca-flow', 'leads.json')
@@ -47,7 +54,13 @@ export const RESTORE_BODY = [
 
 // ---------- the ledger ----------
 
-/** One lead as it was last seen live. `restoredAs`: the dispatch Restore continued it as. */
+/** A provider conversation: Claude's session id, Codex's thread id; the same in every terminal it runs in. */
+export type Conversation = { agent: string; id: string }
+
+/**
+ * One lead as it was last seen live. `restoredAs`: the dispatch it continued as (Restore, Relink, or a
+ * follow-up seen live); src/umbrella.ts currentDispatch follows that chain.
+ */
 export type LeadRecord = {
   dispatchId: string
   runId: string
@@ -63,6 +76,10 @@ export type LeadRecord = {
   orcaSession: string | null
   seen: string
   restoredAs?: string
+  /** Its provider conversation, recorded while it was live and linked. */
+  conversation?: Conversation
+  /** Every dispatch this conversation ran under, oldest first (this entry's included). */
+  links?: string[]
 }
 /** Keyed by dispatch id. */
 export type LeadLedger = Record<string, LeadRecord>
@@ -84,32 +101,102 @@ export function writeLeads(ledger: LeadLedger, path = LEADS_FILE): void {
   writeJsonFile(path, ledger)
 }
 
-/** A lead: started kept open (how coordinators start leads), or told so at spawn. */
-const isLead = (attempt: Attempt, role: string | undefined) => attempt.keptOpen || role === 'lead'
+/**
+ * A lead: started by its run's coordinator (no parent task: a worker's own helpers have one, even
+ * kept open) and kept open (how coordinators start leads) or told so at spawn. A dispatch the ledger
+ * already follows (restoredAs) counts too: a relinked lead's follow-up is not kept open at first.
+ */
+const isLead = (attempt: Attempt, role: string | undefined) => !attempt.parentTask && (attempt.keptOpen || role === 'lead')
+
+/** The dispatch a lead runs under now: `id` followed along the ledger's restoredAs chain (as src/umbrella.ts reads it). */
+export function currentDispatch(id: string, ledger: LeadLedger): string {
+  const seen = new Set<string>()
+  let at = id
+  while (ledger[at]?.restoredAs && !seen.has(at)) { seen.add(at); at = ledger[at].restoredAs! }
+  return at
+}
+
+/** What names a conversation: its provider id, else its Orca session, else its pane. */
+export type ConversationProbe = { conversation?: Conversation | null; orcaSession?: string | null; paneKey?: string | null }
+
+/**
+ * Pure: whether a ledger entry is this conversation. The strongest name both know decides: the
+ * provider id when both have one, else the Orca session, else the pane.
+ */
+export function sameConversation(entry: ConversationProbe, probe: ConversationProbe): boolean {
+  if (entry.conversation && probe.conversation) return entry.conversation.agent === probe.conversation.agent && entry.conversation.id === probe.conversation.id
+  if (entry.orcaSession && probe.orcaSession) return entry.orcaSession === probe.orcaSession
+  return Boolean(entry.paneKey && probe.paneKey && entry.paneKey === probe.paneKey)
+}
+
+const uniq = (ids: string[]) => [...new Set(ids)]
+
+/**
+ * Pure: the ledger after dispatch `from` continued as `to.dispatchId` (Restore, Relink, or a
+ * follow-up seen live): `from` gets restoredAs, every entry of the conversation gets the longer
+ * history in `links`, and with more than a dispatch id `to` is recorded as its own entry.
+ */
+export function linkLedger(ledger: LeadLedger, from: string, to: Partial<LeadRecord> & { dispatchId: string }, today = new Date().toISOString().slice(0, 10)): LeadLedger {
+  const old = ledger[from]
+  // `to` already continues `from`'s chain the other way round: linking would make a loop.
+  if (!old || from === to.dispatchId || currentDispatch(to.dispatchId, ledger) === from) return ledger
+  const links = uniq([...(old.links ?? [from]), ...(ledger[to.dispatchId]?.links ?? []), to.dispatchId])
+  const next: LeadLedger = { ...ledger, [from]: { ...old, seen: today, restoredAs: to.dispatchId, links } }
+  if (Object.keys(to).length > 1 || ledger[to.dispatchId]) {
+    const { restoredAs: _r, ...base } = { ...old, ...ledger[to.dispatchId], ...to }
+    next[to.dispatchId] = { ...base, seen: today, links }
+  }
+  for (const id of links) if (next[id] && JSON.stringify(next[id].links) !== JSON.stringify(links)) next[id] = { ...next[id], links }
+  return next
+}
 
 /**
  * Pure: the ledger after these rows, or null when nothing changed (so it is written only on
- * change). Every open lead with a coordinator and a known dispatch is recorded; entries for leads
- * not seen for FORGET_AFTER_DAYS go.
+ * change). Every open lead with a coordinator and a known dispatch is recorded, with its provider
+ * conversation (`conversationOf`) when known; a new dispatch of a conversation the ledger knows
+ * continues its previous one (linkLedger). Entries for leads not seen for FORGET_AFTER_DAYS go, and
+ * so does an entry recorded for a worker's helper before leads were told apart by their parent task.
  */
-export function rememberLeads(rows: WorkspaceRow[], lineage: Pick<Lineage, 'attemptOf' | 'paneOf' | 'runs'>, ledger: LeadLedger, today = new Date().toISOString().slice(0, 10)): LeadLedger | null {
+export function rememberLeads(rows: WorkspaceRow[], lineage: Pick<Lineage, 'attemptOf' | 'paneOf' | 'runs'>, ledger: LeadLedger, today = new Date().toISOString().slice(0, 10), conversationOf: (a: WorkspaceRow['agents'][number]) => Conversation | null = () => null): LeadLedger | null {
   const cutoff = new Date(Date.parse(today) - FORGET_AFTER_DAYS * 86_400_000).toISOString().slice(0, 10)
-  const next: LeadLedger = {}
+  let next: LeadLedger = {}
   for (const [id, entry] of Object.entries(ledger)) if (entry && entry.seen >= cutoff) next[id] = entry
   let changed = Object.keys(next).length !== Object.keys(ledger).length
   for (const row of rows) for (const a of row.agents) {
     const attempt = lineage.attemptOf?.get(a.paneKey)
-    if (!attempt || a.coordinator === 'you' || a.live === false || !isLead(attempt, a.summary?.role)) continue
+    if (!attempt || a.coordinator === 'you' || a.live === false) continue
+    const id = attempt.dispatchId
+    const conversation = conversationOf(a) ?? next[id]?.conversation ?? null
+    const probe = { conversation, orcaSession: a.orcaSession, paneKey: a.paneKey }
+    // A dispatch the ledger already follows, or a new one of a recorded lead's conversation (a follow-up, not kept open at first), is the lead's.
+    const chained = Object.values(next).some((e) => e.restoredAs === id || (e.dispatchId !== id && !e.restoredAs && sameConversation(e, probe)))
+    if (!chained && !isLead(attempt, a.summary?.role)) {
+      if (attempt.parentTask && next[id] && !next[id].restoredAs) { delete next[id]; changed = true }
+      continue
+    }
+    // Continued already (Restore or Relink wrote it before Orca's lineage caught up): nothing to record.
+    if (next[id]?.restoredAs) continue
+    let old = next[id]
+    // The same conversation under a newer dispatch: whatever it last ran under continues as this one.
+    for (const prev of Object.values(next)) {
+      if (prev.dispatchId === id || prev.restoredAs || !sameConversation(prev, probe)) continue
+      next = linkLedger(next, prev.dispatchId, { dispatchId: id }, today)
+      changed = true
+    }
+    old = next[id]
+    const before = Object.values(next).find((e) => e.restoredAs === id)
+    const links = old?.links ?? before?.links
     const handle = lineage.runs?.find((r) => r.id === attempt.runId)?.terminal ?? null
-    const old = next[attempt.dispatchId]
     const entry: LeadRecord = {
-      dispatchId: attempt.dispatchId, runId: attempt.runId, taskId: attempt.taskId, coordinator: a.coordinator,
-      coordinatorHandle: handle, coordinatorPane: (handle && lineage.paneOf.get(handle)) ?? old?.coordinatorPane ?? null,
+      dispatchId: id, runId: attempt.runId, taskId: attempt.taskId, coordinator: a.coordinator,
+      coordinatorHandle: handle, coordinatorPane: (handle && lineage.paneOf.get(handle)) ?? old?.coordinatorPane ?? before?.coordinatorPane ?? null,
       title: a.title, agentType: a.agentType, path: row.path, paneKey: a.paneKey, orcaSession: a.orcaSession, seen: today,
-      ...(old?.restoredAs ? { restoredAs: old.restoredAs } : {})
+      ...(old?.restoredAs ? { restoredAs: old.restoredAs } : {}),
+      ...(conversation ? { conversation } : {}),
+      ...(links ? { links } : {})
     }
     if (old && JSON.stringify(old) === JSON.stringify(entry)) continue
-    next[attempt.dispatchId] = entry
+    next[id] = entry
     changed = true
   }
   return changed ? next : null
@@ -142,12 +229,12 @@ export type ListedWorker = {
   workerState?: string
   terminalState?: string | null
   resource?: { ownershipState?: string; retainedReason?: string | null; worktreeId?: string; endpointId?: string } | null
-  projection?: { stage?: { detail?: string } | null } | null
+  projection?: { stage?: { detail?: string } | null; parent?: { taskId?: string } | null } | null
 }
 /** The fields of a `worker-show --full` result this reads. */
 export type ShownWorker = {
-  dispatch?: { id?: string; runId?: string; taskId?: string; followUpOf?: string | null; assigneePaneKey?: string | null; lastFailure?: string | null } | null
-  worker?: { state?: string; stage?: string; lastError?: string | null; updatedAt?: string; worktreeId?: string; startOptions?: { agent?: string | null } | null } | null
+  dispatch?: { id?: string; runId?: string; taskId?: string; followUpOf?: string | null; assigneePaneKey?: string | null; assigneeHandle?: string | null; lastFailure?: string | null; status?: string; creatorDispatchId?: string | null } | null
+  worker?: { state?: string; stage?: string; lastError?: string | null; updatedAt?: string; worktreeId?: string; agentTerminalHandle?: string | null; startOptions?: { agent?: string | null } | null } | null
 }
 
 /**
@@ -169,6 +256,34 @@ export function lostInRestart(shown: ShownWorker, now = Date.now(), windowDays =
     && Number.isFinite(at) && now - at <= windowDays * 86_400_000
 }
 
+/** How a lead was lost: Orca's restart, a worker-stop, or its terminal closed (or its process exited). */
+export type LostCause = 'restart' | 'stopped' | 'closed'
+
+/**
+ * Pure: how this worker's lead was lost, within the window, or null. Orca's restart recovery as
+ * lostInRestart says; or stopped (worker-stop) or its process exited (a closed tab), for a lead its
+ * run's coordinator started (no creator dispatch: a worker's helper has one). Abandoned by hand is
+ * a decision, not a loss: never offered.
+ */
+export function lostCause(shown: ShownWorker, now = Date.now(), windowDays = LOST_WINDOW_DAYS): LostCause | null {
+  if (lostInRestart(shown, now, windowDays)) return 'restart'
+  const w = shown.worker
+  const at = Date.parse(w?.updatedAt ?? '')
+  if (!Number.isFinite(at) || now - at > windowDays * 86_400_000 || shown.dispatch?.creatorDispatchId) return null
+  if (w?.state === 'stopped') return 'stopped'
+  if (w?.state === 'failed' && w.stage === 'process_exited') return 'closed'
+  return null
+}
+
+/**
+ * Pure: the retained workers that may be leads stopped or closed (not in a restart): kept open by
+ * their run's coordinator (no parent task) or recorded in the ledger, and stopped or exited.
+ */
+export function stoppedCandidates(rows: ListedWorker[], ledger: LeadLedger): ListedWorker[] {
+  return rows.filter((w) => typeof w.dispatchId === 'string' && (w.workerState === 'stopped' || (w.workerState === 'failed' && w.projection?.stage?.detail === 'process_exited'))
+    && ((w.resource?.retainedReason === 'user_requested' && !w.projection?.parent?.taskId) || Boolean(ledger[w.dispatchId])))
+}
+
 /** Pure: every dispatch some follow-up continued (directly or down a chain of follow-ups). */
 export function continuedDispatches(followUpOf: Map<string, string | null | undefined>): Set<string> {
   const out = new Set<string>()
@@ -180,10 +295,12 @@ export function continuedDispatches(followUpOf: Map<string, string | null | unde
 }
 
 /** A lost lead before placement: what Orca says, plus the title and Orca session found for it. */
-export type FoundLead = Omit<LostLead, 'coordinator' | 'sender' | 'repo'> & { paneKey: string | null; orcaSession: string | null }
+export type FoundLead = Omit<LostLead, 'coordinator' | 'sender' | 'repo'> & { paneKey: string | null; orcaSession: string | null; conversation?: Conversation | null }
 
 type Run = (args: string[], options?: { timeoutMs?: number }) => Promise<any>
 
+/** Dispatches read once and found to be no lost lead, for the worker's life: they only age. */
+const lostChecked = new Map<string, false>()
 /** A follow-up never changes what it continues: looked up once per dispatch, for the worker's life. */
 const followUpCache = new Map<string, string | null>()
 /** Pages of retained workers read per run; lost leads are retained, so this covers far more than a busy run holds. */
@@ -196,10 +313,11 @@ export const genericTitle = (title: string | null | undefined, agent: string | n
   !title?.trim() || /^(claude|codex|cursor|gemini|opencode|grok|agent)( ready)?$/i.test(title.trim()) || title.trim().toLowerCase() === agent?.toLowerCase()
 
 /**
- * Reads Orca for leads lost in a restart: every recent run's retained workers, each candidate's
- * full record (it must carry RESTART_ERROR and fall in the window), and the run's newer workers in
- * the candidate's workspace, to leave out a lead some follow-up already continued (Restore, or its
- * coordinator mailing it). Titles: the ledger's, else the recovery file's, else the task's.
+ * Reads Orca for lost leads: every recent run's retained workers and the ledger's leads in it, each
+ * candidate's full record (lostCause: lost in a restart, stopped or closed, within the window), and
+ * the run's newer workers in the candidate's workspace, to leave out a lead some follow-up already
+ * continued (Restore, Relink, or its coordinator mailing it), and its tasks, to leave out one whose
+ * task moved on (movedOn). Titles: the ledger's, else the recovery file's, else the task's.
  */
 export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map<string, RecoveredLead> = new Map(), now = Date.now()): Promise<FoundLead[]> {
   const runs: { id: string }[] = (await run(['orchestration', 'run-list', '--limit', '30', '--full']))?.runs ?? []
@@ -216,22 +334,35 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
       cursor = listed?.page?.hasMore ? listed.page.nextCursor : undefined
       if (!cursor) break
     }
-    const candidates = restartCandidates(retained, ledger)
+    // The ledger's leads of this run that nothing continued: a closed lead's terminal is released, so it is not retained.
+    const since = new Date(now - LOST_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10)
+    const kept = Object.values(ledger).filter((e) => e.runId === r.id && !e.restoredAs && e.seen >= since && !retained.some((w) => w.dispatchId === e.dispatchId))
+      .map((e): ListedWorker => ({ dispatchId: e.dispatchId, taskId: e.taskId, runId: r.id, resource: { worktreeId: e.path ? `ledger::${e.path}` : undefined } }))
+    const candidates = [...new Map([...restartCandidates(retained, ledger), ...stoppedCandidates(retained, ledger), ...kept].map((w) => [w.dispatchId!, w])).values()]
     if (!candidates.length) continue
     const shown = new Map<string, ShownWorker>()
+    const causes = new Map<string, LostCause>()
     for (const c of candidates) {
+      if (lostChecked.get(c.dispatchId!) === false) continue
       const s = await show(c.dispatchId!)
-      if (s && lostInRestart(s, now)) shown.set(c.dispatchId!, s)
+      const cause = s ? lostCause(s, now) : null
+      // A worker's helper, or a lead that reported done, never becomes a lost lead: not asked again.
+      if (s && !cause && (s.dispatch?.creatorDispatchId || s.worker?.state === 'succeeded')) lostChecked.set(c.dispatchId!, false)
+      if (s && cause) { shown.set(c.dispatchId!, s); causes.set(c.dispatchId!, cause) }
     }
     if (!shown.size) continue
     // A follow-up is newer than the restart: on the newest page, in a lost lead's workspace, and
     // started by a later Orca runtime than the one that started the lead (`endpointId`).
     const newest: ListedWorker[] = (await run(['orchestration', 'worker-list', '--run', r.id, '--full', '--limit', '100']).catch(() => null))?.workers ?? []
-    const lostIn = candidates.filter((c) => shown.has(c.dispatchId!)).map((c) => ({ workspace: c.resource?.worktreeId, runtime: c.resource?.endpointId }))
+    // A restart's follow-up comes from a later runtime; a stopped or closed lead's from any.
+    const lostIn = candidates.filter((c) => shown.has(c.dispatchId!)).map((c) => {
+      const s = shown.get(c.dispatchId!)!
+      return { workspace: s.worker?.worktreeId ?? c.resource?.worktreeId, runtime: causes.get(c.dispatchId!) === 'restart' ? c.resource?.endpointId : undefined, any: causes.get(c.dispatchId!) !== 'restart' }
+    })
     const followUpOf = new Map<string, string | null | undefined>()
     for (const w of newest) {
       const id = w.dispatchId
-      const later = (l: { workspace?: string; runtime?: string }) => l.workspace === w.resource?.worktreeId && (!l.runtime || !w.resource?.endpointId || l.runtime !== w.resource.endpointId)
+      const later = (l: { workspace?: string; runtime?: string; any?: boolean }) => l.workspace === w.resource?.worktreeId && (l.any || !l.runtime || !w.resource?.endpointId || l.runtime !== w.resource.endpointId)
       if (!id || shown.has(id) || !lostIn.some(later)) continue
       if (!followUpCache.has(id) && shows < MAX_SHOWS) {
         shows++
@@ -243,8 +374,10 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
     const continued = continuedDispatches(followUpOf)
     const lost = [...shown].filter(([id]) => !continued.has(id) && !ledger[id]?.restoredAs)
     if (!lost.length) continue
-    const tasks: { id?: string; title?: string }[] = (await run(['orchestration', 'task-list', '--run', r.id]).catch(() => null))?.tasks ?? []
+    const tasks: { id?: string; title?: string; status?: string; dispatchId?: string | null }[] = (await run(['orchestration', 'task-list', '--run', r.id]).catch(() => null))?.tasks ?? []
     for (const [id, s] of lost) {
+      const t = tasks.find((t) => t.id === s.dispatch?.taskId)
+      if (movedOn(t?.id ? { ...t, id: t.id } : null, id, { stage: s.worker?.stage ?? null })) continue
       const kept = ledger[id]
       const pane = s.dispatch?.assigneePaneKey ?? kept?.paneKey ?? null
       const saved = pane ? recovered.get(pane) : undefined
@@ -255,7 +388,8 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
       found.push({
         dispatchId: id, runId: s.dispatch?.runId ?? r.id, taskId: s.dispatch?.taskId ?? '', title, agentType, worktreeId,
         path: worktreeId.split('::')[1] ?? kept?.path ?? null, lostAt: Date.parse(s.worker?.updatedAt ?? '') || now,
-        paneKey: pane, orcaSession: kept?.orcaSession ?? saved?.orcaSession ?? null
+        paneKey: pane, orcaSession: kept?.orcaSession ?? saved?.orcaSession ?? null, cause: causes.get(id) ?? 'restart',
+        ...(kept?.conversation ? { conversation: kept.conversation } : {})
       })
     }
   }
@@ -324,7 +458,7 @@ export function placeAll(found: FoundLead[], ctx: { ledger: LeadLedger; owners: 
   return found.map((f) => {
     const runHandle = ctx.runs.find((r) => r.id === f.runId)?.terminal ?? null
     const coordinator = placeLostLead(f, { ...ctx, runHandle })
-    const { paneKey: _pane, orcaSession: _session, ...lead } = f
+    const { paneKey: _pane, orcaSession: _session, conversation: _conversation, ...lead } = f
     return { ...lead, coordinator, repo: repoOf(f.path, coordinator), sender: senderFor({ ...f, coordinator }, { ...ctx, runHandle }) }
   }).sort((a, b) => a.lostAt - b.lostAt || a.dispatchId.localeCompare(b.dispatchId))
 }
@@ -347,7 +481,7 @@ export function restoreFits(capacity: Capacity | null | undefined, n: number): {
 }
 
 /** What a failed send said, as the user's next step. */
-function sendError(e: Error & { code?: string }, lead: LostLead, coordinatorName: string): Pick<RestoreOutcome, 'code' | 'error' | 'coordinator'> {
+function sendError(e: Error & { code?: string }, lead: Pick<LostLead, 'coordinator' | 'runId'>, coordinatorName: string): Pick<RestoreOutcome, 'code' | 'error' | 'coordinator'> {
   switch (e.code) {
     case 'consumer_fenced':
       return { code: 'unbound', coordinator: lead.coordinator, error: `${coordinatorName} does not hold this lead's run (${lead.runId}) since the restart. In ${coordinatorName}, run \`orca-flow resume\` to take it back, then Restore again. Nothing was sent.` }
@@ -369,9 +503,10 @@ function sendError(e: Error & { code?: string }, lead: LostLead, coordinatorName
  * restart note and a summary of its earlier work: reported as an error, the new lead left running.
  */
 export async function restoreLead(run: Run, lead: LostLead, from: string, coordinatorName = lead.coordinator): Promise<RestoreOutcome> {
+  const restart = (lead.cause ?? 'restart') === 'restart'
   let receipt: any
   try {
-    receipt = await run(['orchestration', 'send', '--from', from, '--to', `dispatch:${lead.dispatchId}`, '--type', 'dispatch', '--subject', RESTORE_SUBJECT, '--body', RESTORE_BODY], { timeoutMs: 120_000 })
+    receipt = await run(['orchestration', 'send', '--from', from, '--to', `dispatch:${lead.dispatchId}`, '--type', 'dispatch', '--subject', restart ? RESTORE_SUBJECT : REOPEN_SUBJECT, '--body', restart ? RESTORE_BODY : REOPEN_BODY], { timeoutMs: 120_000 })
   } catch (e) {
     return { dispatchId: lead.dispatchId, ok: false, ...sendError(e as Error, lead, coordinatorName) }
   }
@@ -385,16 +520,16 @@ export async function restoreLead(run: Run, lead: LostLead, from: string, coordi
   if (typeof receipt.state === 'string' && receipt.state !== 'ready') warnings.push(`Orca reopened it, but its agent did not report ready (${receipt.state}${receipt.stage ? `, ${receipt.stage}` : ''}): look at its terminal.`)
   try { await run(['orchestration', 'worker-keep-open', '--dispatch', restored.dispatchId]) } catch (e) { warnings.push(`It was not kept open: ${(e as Error).message}`) }
   try {
-    await run(['orchestration', 'task-update', '--from', from, '--id', lead.taskId, '--status', 'failed', '--result', `Continued as ${restored.taskId} (dispatch ${restored.dispatchId}) after Orca restarted.`])
+    await run(['orchestration', 'task-update', '--from', from, '--id', lead.taskId, '--status', 'failed', '--result', `Continued as ${restored.taskId} (dispatch ${restored.dispatchId}) after ${restart ? 'Orca restarted' : lead.cause === 'stopped' ? 'it was stopped' : 'its terminal was closed'}.`])
   } catch (e) { warnings.push(`Its old task ${lead.taskId} still says ready: ${(e as Error).message}`) }
   if (restored.delivery === 'started_fresh') return { dispatchId: lead.dispatchId, ok: false, code: 'fresh', restored, warnings, error: `Orca could not reopen its conversation: it started a fresh ${lead.agentType ?? 'agent'} lead with the restart note and a summary of the earlier work.` }
   return { dispatchId: lead.dispatchId, ok: true, restored, ...(warnings.length ? { warnings } : {}) }
 }
 
-/** Pure: the ledger after a restore: the old entry points at its follow-up, so it is never offered again. */
+/** Pure: the ledger after a restore: the old entry points at its follow-up (and the history grows), so it is never offered again. */
 export function markRestored(ledger: LeadLedger, lead: LostLead, restoredAs: string, today = new Date().toISOString().slice(0, 10)): LeadLedger {
-  const old = ledger[lead.dispatchId]
-  return { ...ledger, [lead.dispatchId]: { ...(old ?? { dispatchId: lead.dispatchId, runId: lead.runId, taskId: lead.taskId, coordinator: lead.coordinator, coordinatorHandle: null, coordinatorPane: null, title: lead.title, agentType: lead.agentType, path: lead.path, paneKey: '', orcaSession: null }), seen: today, restoredAs } }
+  const old = ledger[lead.dispatchId] ?? { dispatchId: lead.dispatchId, runId: lead.runId, taskId: lead.taskId, coordinator: lead.coordinator, coordinatorHandle: null, coordinatorPane: null, title: lead.title, agentType: lead.agentType, path: lead.path, paneKey: '', orcaSession: null, seen: today }
+  return linkLedger({ ...ledger, [lead.dispatchId]: old }, lead.dispatchId, { dispatchId: restoredAs }, today)
 }
 
 /**
@@ -406,4 +541,233 @@ export function ownRestored(owners: Owners, coordinator: string, keys: (string |
   const next = { ...owners }
   for (const key of keys) if (key) next[key] = { coordinator, leadSession: null, seen: today }
   return next
+}
+
+// ---------- relink: a lead that runs again without its dispatch ----------
+//
+// An Orca dispatch is bound to one terminal process. Any exit (worker-stop, a closed tab, an Orca
+// restart) fences it for good, and every resume starts the conversation in a new terminal with no
+// dispatch: there `orca orchestration ask` fails with `dispatch_inactive`. Mail from the run's
+// coordinator to the dead dispatch binds a new one to the terminal the conversation runs in
+// (`follow_up`), with the new preamble typed into it. The sidebar does that once the lead is idle.
+
+/** A live agent the sidebar may match to a lead: its pane and terminal, what names its conversation, and whether its turn is over. */
+export type LiveProbe = { paneKey: string; terminal: string | null; orcaSession: string | null; agentType: string | null; conversation: Conversation | null; state: string; coordinator: string; title: string }
+
+/** A live agent that is a recorded lead with no dispatch bound to its pane: `entry` is the ledger's entry for its current dispatch. */
+export type UnlinkedCandidate = { agent: LiveProbe; entry: LeadRecord; key: string }
+
+/** The key one conversation's relink attempts are kept under (at most one in flight per conversation). */
+export const conversationKey = (p: ConversationProbe): string =>
+  p.conversation ? `${p.conversation.agent}:${p.conversation.id}` : p.orcaSession ? `session:${p.orcaSession}` : `pane:${p.paneKey ?? ''}`
+
+/**
+ * Pure: the ledger entry of the dispatch a conversation last ran under: its entries (sameConversation)
+ * followed along restoredAs; the most recently seen when they part. Null: not a recorded lead.
+ */
+export function ledgerEntryOf(probe: ConversationProbe, ledger: LeadLedger): LeadRecord | null {
+  const matched = Object.values(ledger).filter((e) => sameConversation(e, probe))
+  const current = uniq(matched.map((e) => currentDispatch(e.dispatchId, ledger))).map((id) => ledger[id]).filter((e): e is LeadRecord => Boolean(e))
+  return current.sort((a, b) => b.seen.localeCompare(a.seen) || (b.links?.length ?? 0) - (a.links?.length ?? 0))[0] ?? null
+}
+
+/**
+ * Pure: the live agents that are recorded leads (sameConversation with a ledger entry) and have no
+ * dispatch bound to their pane in Orca's lineage (`attemptOf`): each with the ledger entry of the
+ * dispatch it last ran under (followed along restoredAs). A pane with any dispatch is linked.
+ */
+export function unlinkedCandidates(agents: LiveProbe[], ledger: LeadLedger, attemptOf: Map<string, unknown> | undefined): UnlinkedCandidate[] {
+  const out: UnlinkedCandidate[] = []
+  for (const agent of agents) {
+    if (!agent.terminal || attemptOf?.has(agent.paneKey)) continue
+    const entry = ledgerEntryOf(agent, ledger)
+    if (entry) out.push({ agent, entry, key: conversationKey({ ...agent, conversation: agent.conversation ?? entry.conversation }) })
+  }
+  return out
+}
+
+/** What `worker-show --full` says about a dispatch, as Relink reads it. */
+export type DispatchFact = { state: string | null; stage: string | null; status: string | null; assignee: string | null; taskId: string | null; runId: string | null; lastError: string | null; followUpOf?: string | null; creator?: string | null
+  /** The latest dispatch of its task (`dispatch-show --task`): another id means the task moved on. */
+  latestOfTask?: string | null }
+
+export const factOf = (s: ShownWorker | null | undefined): DispatchFact | null => s?.dispatch || s?.worker ? {
+  state: s.worker?.state ?? null, stage: s.worker?.stage ?? null, status: s.dispatch?.status ?? null,
+  assignee: s.dispatch?.assigneeHandle ?? s.worker?.agentTerminalHandle ?? null, taskId: s.dispatch?.taskId ?? null, runId: s.dispatch?.runId ?? null,
+  lastError: s.worker?.lastError ?? s.dispatch?.lastFailure ?? null, followUpOf: s.dispatch?.followUpOf ?? null, creator: s.dispatch?.creatorDispatchId ?? null
+} : null
+
+/** Worker states after which a dispatch is fenced for good: its process exited or it was ended. */
+const ENDED = new Set(['stopped', 'failed', 'abandoned', 'cancelled', 'canceled'])
+const EXITED = new Set(['process_exited', 'process_stopped', 'terminal_missing'])
+
+/**
+ * Pure: what a dispatch is to the conversation running in `terminal`: `linked` (bound to it),
+ * `dead` (ended, its process exited, or bound to a terminal that is gone), `elsewhere` (live in
+ * another terminal: the same conversation runs twice), or null (not read yet).
+ */
+export function linkState(fact: DispatchFact | null | undefined, terminal: string, live: { has: (handle: string) => boolean }): 'linked' | 'dead' | 'elsewhere' | null {
+  if (!fact) return null
+  if (ENDED.has(fact.state ?? '') || fact.status === 'failed' || EXITED.has(fact.stage ?? '')) return 'dead'
+  if (fact.assignee === terminal) return 'linked'
+  return fact.assignee && live.has(fact.assignee) ? 'elsewhere' : 'dead'
+}
+
+/** The fields of a `task-list` row Relink reads (the concise listing says `dispatchId`, the full one `dispatch_id`). */
+export type TaskFact = { id: string; status?: string; dispatchId?: string | null; dispatch_id?: string | null }
+export type MovedOn = { why: 'settled' | 'retried'; detail: string }
+const SETTLED_TASK = new Set(['completed', 'succeeded', 'failed', 'cancelled', 'canceled'])
+
+/**
+ * Pure, and the one place this is decided: whether a dead dispatch's task moved on without it, so
+ * the sidebar leaves the lead to its coordinator instead of relinking or restoring it. Orca never
+ * refuses mail to a dead dispatch, even then: it starts a second agent under a new task, so this
+ * check is ours, before mailing. Moved on: the task has a newer dispatch (its `dispatch_id`, or the
+ * latest dispatch `dispatch-show --task` returns: a retry or a follow-up), or it settled (completed,
+ * failed; the dead dispatch's own stage `settled` says its worker_done settled it). Safe: the task
+ * blocked (after worker-stop) or ready (after a closed tab), with the dead dispatch still its latest.
+ * Both moved-on cases mean no relink for now: the coordinator decides.
+ */
+export function movedOn(task: TaskFact | null | undefined, dispatchId: string, dead: Pick<DispatchFact, 'stage' | 'latestOfTask'> | null = null): MovedOn | null {
+  const newer = task?.dispatchId ?? task?.dispatch_id ?? null
+  if (newer && newer !== dispatchId) return { why: 'retried', detail: `its task was dispatched again (${newer})` }
+  if (dead?.latestOfTask && dead.latestOfTask !== dispatchId) return { why: 'retried', detail: `its task was dispatched again (${dead.latestOfTask})` }
+  if (task && SETTLED_TASK.has(task.status ?? '')) return { why: 'settled', detail: `its task is ${task.status}` }
+  if (dead?.stage === 'settled') return { why: 'settled', detail: 'its task was settled by its own report' }
+  return null
+}
+
+/** Why an unlinked lead is not relinked now. */
+export type UnlinkedReason = Unlinked['reason']
+
+/** One conversation's relink attempts: one in flight at most; after a failure, a wait that grows. */
+export type RelinkMemory = { inFlight?: boolean; failures: number; at: number; sender: string | null; code: string; error: string }
+
+/** The wait after `n` failed relinks in a row: 1, 5, 25 minutes, then 2 hours. */
+export const relinkBackoffMs = (n: number) => Math.min(2 * 3_600_000, 60_000 * 5 ** Math.max(0, n - 1))
+
+/**
+ * Pure: relink now, or why not. Never one that runs nowhere (Resume and Restore reopen those), one
+ * whose task moved on (its coordinator decides), one live in another terminal, or one whose
+ * coordinator has no live session. One attempt at a time; after a failure the same sender waits
+ * (relinkBackoffMs), a new sender may try at once. Only when the lead is idle: done, not mid-turn,
+ * no question or permission prompt open.
+ */
+export function relinkDecision(input: { running: boolean; idle: boolean; link: 'dead' | 'elsewhere'; movedOn: MovedOn | null; sender: string | null; memory?: RelinkMemory | null }, now = Date.now()): { relink: true } | { relink: false; reason: UnlinkedReason } {
+  const m = input.memory
+  if (!input.running) return { relink: false, reason: 'not_running' }
+  if (input.movedOn) return { relink: false, reason: 'moved_on' }
+  if (input.link === 'elsewhere') return { relink: false, reason: 'elsewhere' }
+  if (!input.sender) return { relink: false, reason: 'asleep' }
+  if (m?.inFlight) return { relink: false, reason: 'relinking' }
+  if (m && m.failures > 0 && m.sender === input.sender && now - m.at < relinkBackoffMs(m.failures)) return { relink: false, reason: m.code === 'consumer_fenced' ? 'fenced' : 'failed' }
+  if (!input.idle) return { relink: false, reason: 'busy' }
+  return { relink: true }
+}
+
+/** Pure: the row's words for an unlinked lead, short and on hover. */
+export function unlinkedWords(reason: UnlinkedReason, ctx: { coordinator: string; error?: string; movedOn?: MovedOn | null }): { label: string; detail: string } {
+  const lost = 'This lead lost its coordinator link when its terminal process exited, so it cannot reach its coordinator.'
+  switch (reason) {
+    case 'busy': return { label: 'Unlinked · relinks when idle', detail: `${lost} The sidebar relinks it as soon as its turn is over.` }
+    case 'relinking': return { label: 'Relinking…', detail: `${lost} The sidebar is relinking it now.` }
+    case 'asleep': return { label: 'Unlinked · coordinator asleep', detail: `${lost} ${ctx.coordinator} is asleep: open it, and the sidebar relinks this lead once it is idle.` }
+    case 'fenced': return { label: 'Unlinked · coordinator lost its run', detail: `${lost} ${ctx.coordinator} no longer holds this lead's run. In ${ctx.coordinator}, run \`orca-flow resume\` to take it back; the sidebar then relinks this lead.` }
+    case 'moved_on': return { label: 'Unlinked · task moved on', detail: `${lost} It is not relinked: ${ctx.movedOn?.detail ?? 'its task moved on'}. ${ctx.coordinator} decides what happens to it.` }
+    case 'elsewhere': return { label: 'Unlinked · runs twice', detail: `${lost} Its link is held by another terminal running the same conversation: close one of the two.` }
+    case 'failed': return { label: 'Unlinked · relink failed', detail: `${lost} The last relink failed: ${ctx.error || 'Orca refused it'}. The sidebar tries again later.` }
+    case 'not_running': return { label: 'Unlinked', detail: `${lost} It is not running: Resume or Restore reopens it with its link.` }
+  }
+}
+
+export const RELINK_SUBJECT = 'Your coordinator link was restored'
+export const RELINK_BODY = [
+  'Your link to your coordinator was lost when your terminal process exited; this message restored it.',
+  'Your conversation and work continue unchanged: carry on from where you are.',
+  'Your task and dispatch IDs changed: use the IDs in the preamble above from now on to reach your coordinator.',
+  'As a lead, end your turns without reporting: send no worker_done until the user says the work is done.'
+].join(' ')
+export const REOPEN_SUBJECT = 'Your terminal was closed: continue your task'
+export const REOPEN_BODY = [
+  'Your terminal was closed; this message reopened your conversation in a new one, linked to your coordinator.',
+  'You are still the lead for the same work: continue your task as before, from where you left off.',
+  'Your task and dispatch IDs changed: use the commands in the preamble above to reach your coordinator.',
+  'As a lead, end your turns without reporting: send no worker_done until the user says the work is done.'
+].join(' ')
+
+/** The dead dispatch a relink mails, and the terminal its conversation runs in (null: it runs nowhere, so Orca reopens it). */
+export type RelinkTarget = { dispatchId: string; runId: string; taskId: string; coordinator: string; agentType: string | null; terminal: string | null }
+
+/**
+ * Relinks a lead by mailing its dead dispatch from `from` (a live terminal of its run's
+ * coordinator), as Restore does. With `terminal`, the lead runs there and only a follow-up bound to
+ * that same terminal is a relink; a reopen or another terminal means Orca started a second copy,
+ * reported as `elsewhere` with what Orca started. Without, it runs nowhere and Orca reopens it.
+ * Then keeps the new dispatch open (a lead) and marks the old task continued; those two are best effort.
+ */
+export async function relinkLead(run: Run, lead: RelinkTarget, from: string, coordinatorName = lead.coordinator): Promise<RestoreOutcome> {
+  const [subject, body] = lead.terminal ? [RELINK_SUBJECT, RELINK_BODY] : [REOPEN_SUBJECT, REOPEN_BODY]
+  let receipt: any
+  try {
+    receipt = await run(['orchestration', 'send', '--from', from, '--to', `dispatch:${lead.dispatchId}`, '--type', 'dispatch', '--subject', subject, '--body', body], { timeoutMs: 120_000 })
+  } catch (e) {
+    return { dispatchId: lead.dispatchId, ok: false, ...sendError(e as Error, lead, coordinatorName) }
+  }
+  const restored = typeof receipt?.dispatchId === 'string' && typeof receipt.terminal === 'string'
+    ? { dispatchId: receipt.dispatchId as string, taskId: String(receipt.taskId ?? ''), terminal: receipt.terminal as string, delivery: String(receipt.delivery ?? '') }
+    : undefined
+  if (!restored) return { dispatchId: lead.dispatchId, ok: false, code: 'failed', error: `Orca did not bind a new dispatch (delivery: ${receipt?.delivery ?? 'unknown'}).` }
+  const warnings: string[] = []
+  try { await run(['orchestration', 'worker-keep-open', '--dispatch', restored.dispatchId]) } catch (e) { warnings.push(`It was not kept open: ${(e as Error).message}`) }
+  try {
+    await run(['orchestration', 'task-update', '--from', from, '--id', lead.taskId, '--status', 'failed', '--result', `Continued as ${restored.taskId} (dispatch ${restored.dispatchId}) after its link was lost.`])
+  } catch (e) { warnings.push(`Its old task ${lead.taskId} keeps its status: ${(e as Error).message}`) }
+  if (restored.delivery === 'started_fresh') return { dispatchId: lead.dispatchId, ok: false, code: 'fresh', restored, warnings, error: `Orca could not reopen its conversation: it started a fresh ${lead.agentType ?? 'agent'} lead with the note and a summary of the earlier work.` }
+  if (lead.terminal && (restored.delivery !== 'follow_up' || restored.terminal !== lead.terminal)) {
+    return { dispatchId: lead.dispatchId, ok: false, code: 'elsewhere', restored, warnings, error: `Orca ${restored.delivery === 'reopened' ? 'reopened it' : 'linked it'} in another terminal (${restored.terminal}) instead of the one it runs in (${lead.terminal}): two copies of this lead run now, close one.` }
+  }
+  return { dispatchId: lead.dispatchId, ok: true, restored, ...(warnings.length ? { warnings } : {}) }
+}
+
+/**
+ * Pure: how Resume on an Asleep lead row brings it back. Its ledger dispatch dead, its task not moved
+ * on and its coordinator awake: the mail path (Orca reopens it bound to its run). Otherwise Orca's
+ * plain resume, with the reason it comes back without its link (none when it had no link to lose).
+ */
+export function resumeRoute(input: { entry: LeadRecord | null; link: 'linked' | 'dead' | 'elsewhere' | null; movedOn: MovedOn | null; sender: string | null; coordinatorName: string }): { mail: true } | { mail: false; note: string | null } {
+  if (!input.entry || input.link !== 'dead') return { mail: false, note: null }
+  if (input.movedOn) return { mail: false, note: `Resumed without its coordinator link: ${input.movedOn.detail}, so ${input.coordinatorName} decides what happens to it.` }
+  if (!input.sender) return { mail: false, note: `Resumed without its coordinator link: ${input.coordinatorName} is asleep. Open it, and the sidebar relinks this lead once it is idle.` }
+  return { mail: true }
+}
+
+/** An unlinked lead as the sidebar shows and handles it: what its dead dispatch and task say, who would send, and what to do. */
+export type UnlinkedLead = UnlinkedCandidate & { fact: DispatchFact; link: 'dead' | 'elsewhere'; movedOn: MovedOn | null; sender: string | null; decision: ReturnType<typeof relinkDecision>; unlinked: Unlinked }
+
+/**
+ * Pure: the candidates whose current dispatch no longer links them (linkState), each with its
+ * task's verdict (movedOn), its sender (senderFor), the relink decision and the words for its row.
+ * A candidate whose dispatch or run's tasks are not read yet is left out until they are.
+ */
+export function classifyUnlinked(candidates: UnlinkedCandidate[], ctx: { facts: Map<string, DispatchFact | null>; tasks: Map<string, TaskFact[]>; live: Map<string, string>; runs: { id: string; terminal: string | null }[]; ledger: LeadLedger; coordinators: Pick<CoordinatorInfo, 'key' | 'sessions'>[]; memory: Map<string, RelinkMemory>; nameOf: (key: string) => string; now?: number }): UnlinkedLead[] {
+  const out: UnlinkedLead[] = []
+  for (const c of candidates) {
+    const fact = ctx.facts.get(c.entry.dispatchId)
+    const tasks = ctx.tasks.get(fact?.runId ?? c.entry.runId)
+    if (!fact || !tasks || !c.agent.terminal) continue
+    const link = linkState(fact, c.agent.terminal, ctx.live)
+    if (link !== 'dead' && link !== 'elsewhere') continue
+    const taskId = fact.taskId ?? c.entry.taskId
+    const moved = movedOn(tasks.find((t) => t.id === taskId), c.entry.dispatchId, fact)
+    const runHandle = ctx.runs.find((r) => r.id === c.entry.runId)?.terminal ?? null
+    const found = senderFor({ dispatchId: c.entry.dispatchId, runId: c.entry.runId, coordinator: c.entry.coordinator }, { runHandle, live: ctx.live, ledger: ctx.ledger, coordinators: ctx.coordinators })
+    // The lead never mails itself.
+    const sender = found === c.agent.terminal ? null : found
+    const memory = ctx.memory.get(c.key)
+    const decision = relinkDecision({ running: true, idle: c.agent.state === 'done', link, movedOn: moved, sender, memory }, ctx.now)
+    const reason: UnlinkedReason = decision.relink ? 'relinking' : decision.reason
+    const words = unlinkedWords(reason, { coordinator: ctx.nameOf(c.entry.coordinator), error: memory?.error, movedOn: moved })
+    out.push({ ...c, fact, link, movedOn: moved, sender, decision, unlinked: { reason, ...words, dispatchId: c.entry.dispatchId } })
+  }
+  return out
 }

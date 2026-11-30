@@ -99,8 +99,12 @@ export type Lineage = {
   attemptOf?: Map<string, Attempt>
 }
 
-/** One dispatch of a live worker pane: its run and task, and whether it is kept open after it reports (how leads are started). */
-export type Attempt = { dispatchId: string; runId: string; taskId: string; keptOpen: boolean }
+/**
+ * One dispatch of a live worker pane: its run and task, whether it is kept open after it reports (how
+ * leads are started), and the task it was started from (a worker's helper has one; a lead its run's
+ * coordinator started has none).
+ */
+export type Attempt = { dispatchId: string; runId: string; taskId: string; keptOpen: boolean; parentTask?: string | null }
 
 /** Dispatch states after which the agent no longer holds its task: it reported, or was ended. */
 const SETTLED = new Set(['succeeded', 'failed', 'abandoned', 'cancelled', 'canceled', 'stopped'])
@@ -429,7 +433,7 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
       if (dispatchOf.get(pane) !== 'open') {
         dispatchOf.set(pane, SETTLED.has(w.state) ? 'settled' : 'open')
         if (typeof w.dispatchId === 'string' && !w.remote) dispatchIdOf.set(pane, w.dispatchId)
-        if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string' && !w.remote) attemptOf.set(pane, { dispatchId: w.dispatchId, runId: r.id, taskId: w.taskId, keptOpen: w.keptOpen })
+        if (typeof w.dispatchId === 'string' && typeof w.taskId === 'string' && !w.remote) attemptOf.set(pane, { dispatchId: w.dispatchId, runId: r.id, taskId: w.taskId, keptOpen: w.keptOpen, parentTask: typeof w.parentTask === 'string' ? w.parentTask : null })
       }
     }
   }
