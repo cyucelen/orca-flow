@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 import type { AgentInfo, CockpitStats, Coordinator, CoordinatorProvider, LinearData, LinearIssue, LinearWire, Look, Priority, RestoreOutcome, Snapshot, UpdateState, WakeOutcome, WorkspaceRow } from '../protocol.ts'
-import { goalsOn, asleep, asleepMenuHead, coordinatorName, lostMenuPlan, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
+import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay, type RowStatus, type WakeMenu } from '../view.ts'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators, type GoalView } from '../goals-view.ts'
 import type { GoalAction } from '../goals.ts'
@@ -246,6 +246,9 @@ document.addEventListener('visibilitychange', lookAtFocus)
 
 document.addEventListener('click', (event) => {
   // A finished row's remove button: the same confirm and inline progress as the menu's Remove worktree.
+  // An unlinked lead's Reattach button (its task moved on).
+  const ra = (event.target as Element).closest<HTMLElement>('[data-reattach]')
+  if (ra?.dataset.reattach) { void reattachLead({ pane: ra.dataset.reattach }); return }
   const rm = (event.target as Element).closest<HTMLElement>('[data-remove]')
   if (rm?.dataset.remove && snap) {
     const row = snap.rows.find((r) => r.id === rm.dataset.remove)
@@ -310,7 +313,7 @@ document.addEventListener('click', (event) => {
     void orca.shell?.openExternal(url)
     return
   }
-  const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-restore],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
+  const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-restore],[data-reattach-lost],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
   // An aria-disabled row (an Asleep one with no saved conversation id) keeps its tooltip and menu, and does nothing on click.
   // An automation's Open last run without a known place is aria-disabled too, but its click says why (below).
   if (!el || (el.closest('[aria-disabled="true"]') && !('autoLast' in el.dataset))) return
@@ -359,7 +362,8 @@ document.addEventListener('click', (event) => {
   }
   if (d.resume && d.workspace) { void resumeAsleep(d.workspace, d.resume); return }
   if (d.restore) { void restoreLeads([d.restore]); return }
-  if (d.restoreAll && snap) { void restoreLeads((snap.lostLeads ?? []).filter((l) => l.coordinator === d.restoreAll).map((l) => l.dispatchId), `restore:${d.restoreAll}`); return }
+  if (d.reattachLost) { void reattachLead({ dispatchId: d.reattachLost }); return }
+  if (d.restoreAll && snap) { void restoreLeads((snap.lostLeads ?? []).filter((l) => l.coordinator === d.restoreAll && !l.movedOn).map((l) => l.dispatchId), `restore:${d.restoreAll}`); return }
   if (d.coordinator) {
     if (toastEl.contains(el)) hideToast()
     void wake(d.coordinator)
@@ -881,6 +885,23 @@ async function restoreLeads(ids: string[], allKey?: string): Promise<void> {
   draw()
 }
 
+/**
+ * Reattach (an unlinked or lost lead whose task moved on): the worker mails its dead dispatch from its
+ * coordinator, leaves the old task as it is and tells the coordinator. The outcome shows on its row.
+ */
+async function reattachLead(target: { pane?: string; dispatchId?: string }): Promise<void> {
+  const key = target.pane ? `agent:${target.pane}` : `agent:lost:${target.dispatchId}`
+  if (ui.status.get(key)?.tone === 'pending') return
+  statusMenus.delete(key)
+  ui.status.set(key, { text: 'Reattaching…', tone: 'pending' })
+  draw()
+  let r: { ok: boolean; error?: string; warnings?: string[] }
+  try { r = await orca.plugin.request('sidebar.reattachLead', target, { timeoutMs: 150_000 }) } catch (e) { r = { ok: false, error: (e as Error).message } }
+  ui.status.set(key, r.ok ? (r.warnings?.length ? { text: 'Reattached', tone: 'warn', detail: r.warnings.join(' ') } : { text: 'Reattached', tone: 'ok' }) : failedStatus(r.error ?? 'Could not reattach it', "Couldn't reattach"))
+  draw()
+  if (r.ok && !r.warnings?.length) setTimeout(() => { if (ui.status.get(key)?.tone === 'ok') { ui.status.delete(key); draw() } }, 1800)
+}
+
 /** The short row label of a failed inline action, by its running verb; the reason is its detail. */
 const FAILED: Record<string, string> = {
   'Handing over…': 'Handover failed', 'Starting…': "Couldn't start", 'Switching…': "Couldn't switch", 'Sleeping…': "Couldn't sleep",
@@ -920,7 +941,10 @@ function agentMenu(row: WorkspaceRow, a: AgentInfo): MenuItem[] {
   // Clicking an awake row already opens it, so its menu holds only what a click can't do. An Asleep row
   // leads with the click's Resume (resumeAsleep), or says why there is none.
   const head = asleepMenuHead(row)
+  // A lead whose task moved on leads with Reattach, or why it cannot run yet.
+  const re = reattachMenuHead(a)
   const items: MenuItem[] = [
+    ...(re ? ['reattach' in re ? { label: 'Reattach', icon: 'restart', run: () => void reattachLead({ pane: a.paneKey }) } : { header: esc(re.cantReattach), tip: re.tip }, 'separator' as const] : []),
     ...(head ? ['resume' in head ? { label: 'Resume', icon: 'play', run: () => void resumeAsleep(row.id, a.paneKey) } : { header: esc(head.cantResume), tip: head.tip }, 'separator' as const] : []),
     {
       chips: 'Priority', icon: 'flag',
@@ -1196,7 +1220,9 @@ function lostMenu(l: LostLead): MenuItem[] {
   const row = snap?.rows.find((r) => r.id === l.worktreeId)
   const { head, restoreAll, workspace: ws } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []), row)
   const items: MenuItem[] = [
-    'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) } : { header: esc(head.cantRestore), tip: head.tip },
+    'restore' in head ? { label: 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) }
+      : 'reattach' in head ? { label: 'Reattach', icon: 'restart', run: () => void reattachLead({ dispatchId: l.dispatchId }) }
+      : { header: esc(head.cantRestore), tip: head.tip },
     ...(restoreAll ? [{ label: `Restore all ${restoreAll.ids.length} leads`, icon: 'restart', run: () => void restoreLeads(restoreAll.ids, restoreAll.key) }] : []),
     'separator'
   ]
