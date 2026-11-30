@@ -15,7 +15,10 @@
 //       automations create flags>             Only after the user's yes; refused (exit 1) without the flag
 //   orca-flow set --worktree <sel> [...]      Write a workstream card (coordinator, at spawn)
 //   orca-flow get [--worktree <sel>]          Print a card (default: current worktree)
-//   orca-flow resume                          Coordinator, after waking: take back the runs it coordinated
+//   orca-flow resume                          Coordinator, after waking or an Orca restart: take back the
+//                                             run its saved sessions coordinated while it has open work
+//                                             (workers or ready/blocked/dispatched tasks), name what to do
+//                                             about each interrupted lead, and say why when nothing qualifies
 //   orca-flow summarize-run --pane <key> [--force]   Re-summarize an agent's latest turn now
 //   orca-flow bots [--repo <name>] [--json]   Orca bots you can hand work to, with the command for each
 //   orca-flow role lead|clear                 Record (or clear) that the user made this session a lead
@@ -53,6 +56,10 @@
 //                                             4: start outcome unknown. The same command asks Orca first:
 //                                             running, nothing starts; unknown, it replays the request,
 //                                             or with no request id refuses (exit 4) until --restart.
+//                                             --task: one agent per task. A task Orca says runs already
+//                                             starts nothing (exit 0); a lead the sidebar restored as
+//                                             another dispatch refuses (exit 3) until --restart; a
+//                                             --retry-of a task that is ready again starts it via --task
 //                                             --arm/--pair label one arm of a comparison (routes.jsonl)
 //                                             --on <host>: start a lead (--role lead only) there, by
 //                                             a coordinator for the user's choice; checked against its status, agents and memory;

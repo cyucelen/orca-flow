@@ -744,3 +744,61 @@ test('a slow host read is bounded: the check gives up and nothing starts', async
   await assert.rejects(dispatchCommand(onCaca(), deps), (e) => e.code === 3 && /caca is unavailable: no answer from orca status --environment within 0.1 s/.test(e.message))
   assert.equal(starts(deps).length, 0)
 })
+
+// ---------- one agent per task (after an Orca restart left a lead's task ready) ----------
+
+/** An Orca where task_1's lead exited (dispatch failed, task back to ready); a start of it runs until the test says otherwise. */
+function readyTaskOrca() {
+  const task = { status: 'ready', latest: { id: 'ctx_old', status: 'failed', runId: 'run_1' } }
+  const orca = async (args) => {
+    if (args[1] === 'dispatch-show') return args.includes('task_1') ? { dispatch: { ...task.latest, taskId: 'task_1' } } : undefined
+    if (args[1] === 'task-list') return { tasks: [{ id: 'task_1', status: task.status }] }
+    if (args[1] === 'worker-start') {
+      task.status = 'dispatched'
+      task.latest = { id: 'ctx_started', status: 'dispatched', runId: 'run_1' }
+      return undefined
+    }
+    return undefined
+  }
+  return { task, orca }
+}
+
+test('dispatch --task on a ready task starts one lead; the same command again starts nothing', async () => {
+  const { orca } = readyTaskOrca()
+  const deps = fakeDeps({ orca })
+  const cmd = argsOf({ role: 'lead', task: 'task_1', worktree: 'current' }, 'dispatch')
+  assert.equal(await dispatchCommand(cmd, deps), 0)
+  assert.equal(after(starts(deps)[0].args, '--task'), 'task_1')
+  assert.equal(await dispatchCommand(cmd, deps), 0)
+  assert.equal(starts(deps).length, 1, 'a second click or re-run never starts a second lead')
+  assert.match(deps.output.at(-1), /^Already running: task task_1 runs as dispatch ctx_started \(dispatched\)\. Nothing new started/)
+})
+
+test('dispatch --retry-of a lead whose task is ready again starts it through --task, without passing --retry-of to Orca', async () => {
+  const { orca } = readyTaskOrca()
+  const deps = fakeDeps({ orca })
+  assert.equal(await dispatchCommand(argsOf({ role: 'lead', 'retry-of': 'ctx_old', task: 'task_1', attempt: '2', worktree: 'current' }, 'dispatch'), deps), 0)
+  const [start] = starts(deps)
+  assert.equal(after(start.args, '--task'), 'task_1')
+  assert.ok(!start.args.includes('--retry-of'), 'Orca refuses --retry-of while the task is ready')
+  assert.match(deps.output[0], /Task task_1 is ready again \(nothing runs it\).*not passed.*retry of ctx_old/)
+  assert.equal(readRoutes(deps.dir)[0].retryOf, 'ctx_old', 'still recorded as a retry for routing')
+  // The retry of a still-running task starts nothing.
+  assert.equal(await dispatchCommand(argsOf({ role: 'lead', 'retry-of': 'ctx_old', task: 'task_1', attempt: '2', worktree: 'current' }, 'dispatch'), deps), 0)
+  assert.equal(starts(deps).length, 1)
+})
+
+test('dispatch --task of a lead the sidebar restored elsewhere refuses, naming where it continues; --restart starts it on purpose', async () => {
+  const { orca } = readyTaskOrca()
+  const deps = fakeDeps({ orca })
+  writeFileSync(join(deps.dir, 'leads.json'), JSON.stringify({
+    ctx_old: { dispatchId: 'ctx_old', taskId: 'task_1', runId: 'run_1', restoredAs: 'ctx_mid' },
+    ctx_mid: { dispatchId: 'ctx_mid', taskId: 'task_8', runId: 'run_1', restoredAs: 'ctx_new' },
+    ctx_new: { dispatchId: 'ctx_new', taskId: 'task_9', runId: 'run_1' }
+  }))
+  await assert.rejects(dispatchCommand(argsOf({ role: 'lead', task: 'task_1', worktree: 'current' }, 'dispatch'), deps),
+    (e) => e.code === 3 && /continues as dispatch ctx_new \(task task_9\).*--restart/.test(e.message))
+  assert.equal(starts(deps).length, 0)
+  assert.equal(await dispatchCommand(argsOf({ role: 'lead', task: 'task_1', worktree: 'current', restart: true }, 'dispatch'), deps), 0)
+  assert.equal(starts(deps).length, 1)
+})

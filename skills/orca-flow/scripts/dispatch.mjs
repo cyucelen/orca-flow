@@ -529,6 +529,55 @@ function stillUnknown(rec) {
   ].join('\n')
 }
 
+// ---------- one start per task ----------
+
+/**
+ * What Orca and the lead ledger say about a task before a start with --task: its latest dispatch
+ * (`dispatch-show --task`), the task's own status (`task-list --run` of that dispatch's run, or
+ * --run), and the dispatch a lead of it continued as after a Restore or Relink (leads.json
+ * restoredAs, followed to its end). A read that fails is null: the start goes ahead as before.
+ */
+async function taskFacts(taskId, run, deps) {
+  const shown = await deps.orca(['orchestration', 'dispatch-show', '--task', taskId, '--full']).catch(() => null)
+  const d = shown?.dispatch ?? null
+  const runId = d?.runId ?? run ?? null
+  const listed = runId ? await deps.orca(['orchestration', 'task-list', '--run', runId]).catch(() => null) : null
+  const ledger = readJson(join(deps.dir, 'leads.json'), {}) ?? {}
+  const kept = Object.values(ledger).find((e) => e && e.taskId === taskId && e.restoredAs)
+  let continued = null
+  if (kept) {
+    const seen = new Set()
+    let at = kept.dispatchId
+    while (ledger[at]?.restoredAs && !seen.has(at)) { seen.add(at); at = ledger[at].restoredAs }
+    continued = { dispatchId: at, taskId: ledger[at]?.taskId ?? null }
+  }
+  return { latest: d?.id ? { id: d.id, status: d.status ?? null } : null, status: listed?.tasks?.find((t) => t.id === taskId)?.status ?? null, continued }
+}
+
+/**
+ * Pure: whether a start with --task <taskId> may go ahead. At most one agent runs a task: one whose
+ * latest dispatch or status says it runs is reported, and nothing starts (a second click or a re-run
+ * of the same command is safe). A lead the ledger says continued as another dispatch (Restore,
+ * Relink) is not started again unless --restart says so. A retry (--retry-of) of a task Orca put back
+ * to ready (its lead exited, or Orca restarted) is a start of that ready task: `--retry-of` is not
+ * passed to Orca, which refuses it for a ready task.
+ */
+export function taskGate({ taskId, facts, retryOf = null, restart = false }) {
+  const runningStatus = (s) => RUNNING.includes(s)
+  if (facts.latest && runningStatus(facts.latest.status)) {
+    return { already: `Already running: task ${taskId} runs as dispatch ${facts.latest.id} (${facts.latest.status}). Nothing new started; at most one agent runs a task.` }
+  }
+  if (runningStatus(facts.status)) return { already: `Already running: Orca says task ${taskId} is ${facts.status}. Nothing new started; at most one agent runs a task.` }
+  if (facts.continued && !restart) {
+    const where = `dispatch ${facts.continued.dispatchId}${facts.continued.taskId && facts.continued.taskId !== taskId ? ` (task ${facts.continued.taskId})` : ''}`
+    return { refuse: `Not started: the lead of task ${taskId} was brought back and continues as ${where}. Open it from the Orca Flow sidebar. Only when that lead no longer runs, start task ${taskId} again with --restart. Nothing was started.` }
+  }
+  if (retryOf && facts.status === 'ready') {
+    return { ok: true, dropRetryOf: true, note: `Task ${taskId} is ready again (nothing runs it): starting it as orca-flow dispatch --task ${taskId} would. Orca's --retry-of is for a failed task, so it is not passed; the attempt is still recorded as a retry of ${retryOf}.` }
+  }
+  return { ok: true }
+}
+
 // ---------- dispatch ----------
 
 /**
@@ -611,8 +660,22 @@ export async function dispatchCommand(args, deps) {
     req.host = { id: host.id, name: host.name }
   }
 
+  // One agent per task: a task that runs already, or a lead that continues elsewhere, starts nothing.
+  const gateNotes = []
+  let dropRetryOf = false
+  if (typeof flags.task === 'string') {
+    const gate = taskGate({ taskId: flags.task, facts: await taskFacts(flags.task, typeof flags.run === 'string' ? flags.run : null, deps), retryOf: req.retryOf ?? null, restart: !!flags.restart })
+    if (gate.already) {
+      deps.out(args.json ? JSON.stringify({ alreadyRunning: { taskId: flags.task }, message: gate.already }, null, 2) : gate.already)
+      return 0
+    }
+    if (gate.refuse) throw new Refused(gate.refuse, 3)
+    dropRetryOf = !!gate.dropRetryOf
+    if (gate.note) gateNotes.push(gate.note)
+  }
+
   const base = ['orchestration', 'worker-start', ...(host ? ['--on', host.environmentId] : [])]
-  for (const k of PASSTHROUGH) if (k !== 'retry-request' && flags[k] !== undefined && flags[k] !== true) base.push(`--${k}`, String(flags[k]))
+  for (const k of PASSTHROUGH) if (k !== 'retry-request' && !(k === 'retry-of' && dropRetryOf) && flags[k] !== undefined && flags[k] !== true) base.push(`--${k}`, String(flags[k]))
   for (const k of BOOLEAN_PASSTHROUGH) if (flags[k]) base.push(`--${k}`)
   let input
   const stdin = () => (input ??= flags['spec-file'] === '-' ? deps.readStdin() : undefined)
@@ -620,7 +683,7 @@ export async function dispatchCommand(args, deps) {
   // A start whose outcome was unknown: this same command asks Orca first, and never starts a second worker.
   const pending = readPending(deps.dir)
   const before = Object.keys(pending).length
-  const notes = expirePending(pending, deps.now())
+  const notes = [...gateNotes, ...expirePending(pending, deps.now())]
   const given = typeof flags['retry-request'] === 'string' ? flags['retry-request'] : null
   const pendingKeyOf = given && pending[given] ? given : given ? null : Object.keys(pending).find((id) => JSON.stringify(pending[id].base) === JSON.stringify(base) && (pending[id].input ?? null) === (stdin() ?? null))
   const save = () => {
