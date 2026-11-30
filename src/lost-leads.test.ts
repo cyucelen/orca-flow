@@ -4,10 +4,10 @@ import { assert, test } from 'orca/testing'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { continuedDispatches, findLostLeads, genericTitle, lostInRestart, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, readRecoveredLeads, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, type LeadLedger } from './lost-leads.ts'
+import { continuedDispatches, findLostLeads, genericTitle, lostInRestart, lostScanSettled, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, provisionalLeads, readRecoveredLeads, readShown, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, writeShown, type FoundLead, type LeadLedger, type LeadRecord } from './lost-leads.ts'
 import { COORDINATORS, LIVE, NEWEST, NOW, OWNERS, RECOVERED, RETAINED, RUNS, SHOWN, TASKS } from './lost-leads-fixture.ts'
 import { emptyUi, lostMenuPlan, lostTip, render } from './view.ts'
-import { lostLeadsOf } from './worker.ts'
+import { expectedRuns, lostLeadsOf, restartLeadsOf, shownNow, stillLost } from './worker.ts'
 import type { AgentInfo, Capacity, LostLead, Snapshot, WorkspaceRow } from './protocol.ts'
 
 const ACME = COORDINATORS.find((c) => c.key === 'acme')!
@@ -207,7 +207,10 @@ test('the hand-saved recovery files are read by pane', () => {
 
 test('the sidebar: lost leads show asleep under their coordinators, a click restores one, Restore all per coordinator', async () => {
   const runs = RUNS.map((r) => ({ id: r.id, terminal: r.coordinator_handle }))
-  const lostLeads = lostLeadsOf(await found(), { ledger: {}, owners: OWNERS, coordinators: COORDINATORS, runs, live: LIVE }, new Set(['ctx_9526d848b6a9']))
+  // Their conversations are known (the ledger or their transcripts): Restore continues each one.
+  const known = (await found()).map((f) => ({ ...f, conversation: { agent: f.agentType ?? 'claude', id: `conv-${f.dispatchId}` } }))
+  const lostLeads = lostLeadsOf(known, { ledger: {}, owners: OWNERS, coordinators: COORDINATORS, runs, live: LIVE }, new Set(['ctx_9526d848b6a9']))
+  assert.ok(lostLeads.every((l) => l.resumable === true))
   assert.equal(lostLeads.length, 5, 'a lead restored here is left out until Orca’s next read')
   const snap: Snapshot = {
     rows: [], source: 'cli', capacity: null, ready: true, lostLeads,
@@ -223,6 +226,11 @@ test('the sidebar: lost leads show asleep under their coordinators, a click rest
   assert.ok(!section('orca-flow').includes('data-restore-all'), 'one lead: no Restore all')
   assert.ok(!section('isola').includes('data-restore'), 'isola lost none')
   assert.match(section('acme'), /Asleep · Restore/)
+  // A lead whose conversation id was never recorded says so, and names the task to start it from instead.
+  const unknown = render({ ...snap, lostLeads: lostLeads.map((l) => ({ ...l, resumable: false })) }, emptyUi()).main
+  assert.match(unknown, /Asleep · chat unknown/)
+  assert.match(unknown, /Its conversation id was not recorded, so it may not continue.*orca-flow dispatch --role lead --task task_/)
+  assert.match(unknown, /Restore all 4 leads[^"]*\(4 with no recorded conversation id: Orca may start those fresh\)/)
   // Its coordinator asleep: the row says so, and the click opens it first.
   const asleep = render({ ...snap, lostLeads: lostLeads.map((l) => ({ ...l, sender: null })) }, emptyUi()).main
   assert.match(asleep, /Asleep · open coordinator/)
@@ -317,4 +325,81 @@ test('Dismiss is kept in the ledger: the lead leaves the snapshot, and no prunin
   assert.match(worker, /orca\.panels\.handle\('sidebar\.dismissLead'/)
   const removal = worker.slice(worker.indexOf("handle('sidebar.removeWorktree'"), worker.indexOf("handle('sidebar.removeWorktree'") + 900)
   assert.match(removal, /result\.removed[\s\S]*l\.worktreeId === workspaceId/)
+})
+
+// ---------- across an Orca restart: settling inventory ----------
+
+const rec = (id: string, o: Partial<LeadRecord> = {}): LeadRecord => ({ dispatchId: id, runId: 'run_1', taskId: `task_${id}`, coordinator: 'acme', coordinatorHandle: 'term_old', coordinatorPane: 'tab-c:1', title: `Lead ${id}`, agentType: 'claude', path: `/w/${id}`, paneKey: `tab-${id}:1`, orcaSession: `conv-${id}`, seen: '2026-11-30', ...o })
+
+test('restart: leads shown before stay as checking under their ledger coordinator until Orca lists their run', () => {
+  const ledger: LeadLedger = { a: rec('a', { conversation: { agent: 'claude', id: 'ca' }, branch: 'feat-a' }), b: rec('b', { runId: 'run_2', coordinator: 'mono' }), c: rec('c', { restoredAs: 'c2' }), d: rec('d', { dismissedAt: '2026-11-30' }), e: rec('e') }
+  const shown = { live: ['a', 'b', 'c', 'd', 'e', 'unknown'], lost: [] }
+  // Nothing listed yet, nothing live: every lead the ledger still follows, none continued or dismissed.
+  const early = provisionalLeads(shown, ledger, [], new Set())
+  assert.deepEqual(early.map((l) => l.dispatchId), ['a', 'b', 'e'])
+  assert.ok(early.every((l) => l.checking))
+  assert.equal(early[0].branch, 'feat-a')
+  // e runs again (same Orca session); a was found by the scan; run_2's answer is in: none of them is checking.
+  const later = provisionalLeads(shown, ledger, [{ dispatch: null, orcaSession: 'conv-e', paneKey: 'tab-new:1' }], new Set(['a']), ['run_2'])
+  assert.deepEqual(later.map((l) => l.dispatchId), [])
+  // Placed: under the ledger's coordinator, never restorable while checking, resumable only with a known conversation.
+  const placed = placeAll(early, { ledger, owners: {}, coordinators: [{ key: 'acme', dir: '/c/acme', sessions: undefined }, { key: 'mono', dir: '/c/mono', sessions: undefined }], runs: [], live: new Map([['term_old', 'tab-c:1']]) })
+  assert.deepEqual(placed.map((l) => [l.dispatchId, l.coordinator, l.sender, l.resumable]), [['a', 'acme', null, true], ['b', 'mono', null, false], ['e', 'acme', null, false]])
+})
+
+test('restart: the scan counts as settled when every expected run is listed, or once the settle window ran out', () => {
+  assert.equal(lostScanSettled(null, ['run_1'], 0, 10, 100), false, 'no scan yet')
+  assert.equal(lostScanSettled({ at: 5, runs: [] }, ['run_1'], 0, 10, 100), false, 'Orca lists no runs yet, a lead is expected')
+  assert.equal(lostScanSettled({ at: 5, runs: ['run_1'] }, ['run_1', 'run_2'], 0, 10, 100), false, 'one run still missing')
+  assert.equal(lostScanSettled({ at: 5, runs: ['run_1', 'run_2'] }, ['run_1', 'run_2'], 0, 10, 100), true)
+  assert.equal(lostScanSettled({ at: 5, runs: [] }, [], 0, 10, 100), true, 'nothing expected: an empty list is an answer')
+  assert.equal(lostScanSettled({ at: 150, runs: ['run_1'] }, ['run_1', 'run_2'], 0, 150, 100), true, 'a run missing past the window is gone, not late')
+  assert.equal(lostScanSettled(null, [], 0, 150, 100), false, 'but never before one scan completed')
+  // Expected: the runs of leads shown before and of the ledger's recent leads; not continued or dismissed ones.
+  const ledger: LeadLedger = { a: rec('a'), b: rec('b', { runId: 'run_2', seen: '2026-10-01' }), c: rec('c', { runId: 'run_3', restoredAs: 'x' }), old: rec('old', { runId: 'run_4', seen: '2026-10-01' }) }
+  assert.deepEqual(expectedRuns({ live: ['b'], lost: [] }, ledger, '2026-11-30').sort(), ['run_1', 'run_2'])
+})
+
+test('restart: once settled, what shows is saved; a lead whose run Orca has not listed is carried, not forgotten', () => {
+  const ledger: LeadLedger = { a: rec('a'), b: rec('b', { runId: 'run_2' }), gone: rec('gone', { restoredAs: 'g2' }), live: rec('live'), g2: rec('g2') }
+  const live = [{ dispatch: 'live', orcaSession: 'conv-live', paneKey: 'tab-live:1' }, { dispatch: 'g2', orcaSession: 'conv-g2', paneKey: 'tab-g2:1' }]
+  const next = shownNow(ledger, live, [{ dispatchId: 'a' }], { live: ['b', 'gone'], lost: [] }, (run) => run === 'run_1')
+  assert.deepEqual({ live: [...next.live].sort(), lost: next.lost }, { live: ['b', 'g2', 'live'], lost: ['a'] })
+  const dir = mkdtempSync(join(tmpdir(), 'flow-shown-'))
+  try {
+    const file = join(dir, 'leads-shown.json')
+    assert.deepEqual(readShown(file), { live: [], lost: [] })
+    assert.equal(writeShown(next, file), true)
+    assert.equal(writeShown({ live: [...next.live].reverse(), lost: next.lost }, file), false, 'the same set is not written again')
+    assert.deepEqual(readShown(file).lost, ['a'])
+  } finally { rmSync(dir, { recursive: true }) }
+})
+
+test('restart: one row per lead: not when it was continued (a scan read before the Restore), runs again, or the scan found it too', () => {
+  const ledger: LeadLedger = { a: rec('a', { restoredAs: 'a2' }), b: rec('b'), c: rec('c'), d: rec('d') }
+  const f = (id: string, o: Partial<FoundLead> = {}): FoundLead => ({ dispatchId: id, runId: 'run_1', taskId: `task_${id}`, title: id, agentType: 'claude', worktreeId: `r::/w/${id}`, path: `/w/${id}`, lostAt: 1, paneKey: `tab-${id}:1`, orcaSession: `conv-${id}`, runHandle: 'term_run', ...o })
+  const ctx = { ledger, owners: {}, coordinators: [{ key: 'acme', dir: '/c/acme', sessions: { version: 1 as const, current: null, members: [{ id: 'm', workspaceId: 'w', workspacePath: '/c/acme', orcaSession: 's', agentType: 'claude', title: 't', paneKey: 'p', terminals: ['term_run'] }] } }], runs: [], live: new Map<string, string>() }
+  const rows = restartLeadsOf([f('a'), f('b'), f('c'), f('d')], { ...ctx, shown: { live: ['b', 'd'], lost: [] }, agents: [{ dispatch: null, orcaSession: 'conv-c', paneKey: 'tab-other:1' }], settled: false })
+  assert.deepEqual(rows.map((r) => r.dispatchId), ['b', 'd'], 'a was restored; c runs again; b and d once each, though also shown before')
+  assert.ok(rows.every((r) => !r.checking))
+  assert.equal(rows[0].coordinator, 'acme', "placed by the scan's own run handle while the lineage has no runs yet")
+  assert.equal(lostLeadsOf([f('b')], ctx, new Set(), [{ dispatch: 'b', orcaSession: null, paneKey: 'x' }]).length, 0, 'its dispatch is live')
+})
+
+test('the ledger keeps each lead’s branch', () => {
+  const row = { id: 'identity:k', path: '/w/x', branch: 'feat-x', agents: [{ paneKey: 'p1', coordinator: 'acme', live: true, title: 'X lead', agentType: 'claude', orcaSession: 's1', summary: { role: 'lead' } }] } as unknown as WorkspaceRow
+  const lineage = { attemptOf: new Map([['p1', { dispatchId: 'ctx_x', runId: 'run_1', taskId: 't', keptOpen: true, parentTask: null }]]), paneOf: new Map<string, string>(), runs: [] }
+  const ledger = rememberLeads([row], lineage, {}, '2026-11-30')!
+  assert.equal(ledger.ctx_x.branch, 'feat-x')
+  const kept = rememberLeads([{ ...row, branch: null }], lineage, ledger, '2026-11-30')
+  assert.equal((kept ?? ledger).ctx_x.branch, 'feat-x', 'a row read without its branch keeps the recorded one')
+})
+
+test('a second Restore click, or Restore all right after one, sends nothing twice', () => {
+  const lost = [lead('a', 'acme'), lead('b', 'acme')]
+  assert.equal(stillLost('a', lost, new Set(), {})?.dispatchId, 'a')
+  assert.equal(stillLost('a', lost, new Set(['a']), {}), undefined, 'restored here since the last scan')
+  const ledger = markRestored({}, lost[1], 'b2', '2026-11-30')
+  assert.equal(stillLost('b', lost, new Set(), ledger), undefined, 'the ledger says it continues as b2, though the snapshot still lists it')
+  assert.equal(stillLost('zzz', lost, new Set(), {}), undefined)
 })

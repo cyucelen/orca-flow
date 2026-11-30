@@ -38,7 +38,7 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
-import { classifyUnlinked, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, markDismissed, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, currentDispatch, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1002,28 +1002,140 @@ let lostAt = 0
 let lostLoading = false
 const restoredHere = new Set<string>()
 const LOST_RECHECK_MS = 5 * 60_000
+/** While Orca's inventory is still settling after a start (lostScanSettled), the scan runs again this soon. */
+const LOST_RETRY_MS = 15_000
+/** A run still missing from Orca's run list this long after the first snapshot is gone, not late. */
+const LOST_SETTLE_MS = 2 * 60_000
+/** The last completed scan: when, and the runs Orca listed for it. */
+let lostScan: { at: number; runs: string[] } | null = null
+/** Whether the last snapshot found Orca's inventory settled; until then the scan retries every LOST_RETRY_MS. */
+let lostSettled = false
+/** When this worker took its first snapshot (the settle window starts there). */
+let firstSnapshotAt = 0
+/** A scan started before a reset must not land after it. */
+let lostGen = 0
+/**
+ * Tests: what the lost-lead scan runs (null: the real CLI), the clock, where the shown leads are kept,
+ * and how long the settle window and retry are.
+ */
+export const lostSeam: { run: ReturnType<typeof orcaRunner> | null; now: () => number; shownFile: string; settleMs: number; retryMs: number } = { run: null, now: () => Date.now(), shownFile: SHOWN_FILE, settleMs: LOST_SETTLE_MS, retryMs: LOST_RETRY_MS }
+
+/** Tests: forget the lost-lead scan and the settle window, as a fresh worker starts. */
+export function resetLostLeads(): void {
+  lostGen++
+  lostFound = []
+  lostAt = 0
+  lostLoading = false
+  lostScan = null
+  lostSettled = false
+  firstSnapshotAt = 0
+  restoredHere.clear()
+  lostConversations.clear()
+}
 
 function refreshLostLeads(orca: OrcaWorkerApi, onLoaded: () => void): void {
-  if (lostLoading || Date.now() - lostAt < LOST_RECHECK_MS) return
+  const now = lostSeam.now()
+  if (lostLoading || now - lostAt < (lostSettled ? LOST_RECHECK_MS : lostSeam.retryMs)) return
   lostLoading = true
-  findLostLeads(orcaRunner(ORCA_BIN), readLeads(), readRecoveredLeads())
+  const gen = lostGen
+  const seen = { runs: [] as string[] }
+  findLostLeads(lostSeam.run ?? orcaRunner(ORCA_BIN), readLeads(), readRecoveredLeads(), Date.now(), seen)
     .then((found) => {
-      const changed = JSON.stringify(found) !== JSON.stringify(lostFound)
+      if (gen !== lostGen) return
+      const changed = JSON.stringify(found) !== JSON.stringify(lostFound) || !lostScan
       lostFound = found
-      lostAt = Date.now()
+      lostAt = lostSeam.now()
+      lostScan = { at: lostAt, runs: seen.runs }
       restoredHere.clear()
+      lostConversations.clear()
       if (changed) onLoaded()
     })
-    .catch((e: Error) => orca.log(`lost leads failed: ${e.message}`))
-    .finally(() => (lostLoading = false))
+    .catch((e: Error) => { if (gen === lostGen) lostAt = lostSeam.now(); orca.log(`lost leads failed: ${e.message}`) })
+    .finally(() => { if (gen === lostGen) lostLoading = false })
 }
 
 /** A coordinator's name as the sidebar shows it ('you' is You). */
 export const nameOfCoordinator = (snap: Pick<Snapshot, 'coordinators'>, key: string) => (key === 'you' ? 'You' : snap.coordinators.find((c) => c.key === key)?.name ?? key)
 
-/** Pure: the snapshot's lost leads: placed under their coordinators, each with the live terminal its Restore sends from; dismissed ones (the ledger) and `skip` left out. */
-export function lostLeadsOf(found: FoundLead[], ctx: Parameters<typeof placeAll>[1], skip: Set<string> = new Set()): LostLead[] {
-  return placeAll(found.filter((f) => !skip.has(f.dispatchId) && !ctx.ledger[f.dispatchId]?.dismissedAt), ctx)
+/**
+ * Pure: the snapshot's lost leads: placed under their coordinators, each with the live terminal its
+ * Restore sends from. Left out: dismissed and continued ones (the ledger: a scan read before a Restore
+ * landed still lists it), `skip`, and any whose conversation runs now (`live`: one row per lead).
+ */
+export function lostLeadsOf(found: FoundLead[], ctx: Parameters<typeof placeAll>[1], skip: Set<string> = new Set(), live: LiveAgent[] = []): LostLeadRow[] {
+  return placeAll(found.filter((f) => {
+    const kept = ctx.ledger[f.dispatchId]
+    if (skip.has(f.dispatchId) || kept?.dismissedAt || kept?.restoredAs) return false
+    if (live.some((a) => a.dispatch === f.dispatchId)) return false
+    return !kept || !runsNow(kept, live, ctx.ledger)
+  }), ctx)
+}
+
+/**
+ * Pure: the lost leads across an Orca restart (`settled` false while Orca's inventory still answers
+ * late or partially): what the scan found, plus each lead the sidebar showed before (`shown`) that
+ * the scan has not confirmed yet, as `checking` under its ledger coordinator. Once settled, only the
+ * scan's leads show: a lead it did not find is gone (finished, removed), never shown twice.
+ */
+export function restartLeadsOf(found: FoundLead[], ctx: Parameters<typeof placeAll>[1] & { shown: ShownLeads; agents: LiveAgent[]; settled: boolean; listedRuns?: string[] }, skip: Set<string> = new Set()): LostLeadRow[] {
+  const pending = ctx.settled ? [] : provisionalLeads(ctx.shown, ctx.ledger, ctx.agents, new Set(found.map((f) => f.dispatchId)), ctx.listedRuns)
+  return lostLeadsOf([...found, ...pending], ctx, skip, ctx.agents)
+}
+
+/**
+ * Pure: the lost lead a Restore or Reattach click names, unless it was brought back already: restored
+ * here since the last scan (`restored`), or continued in the ledger (restoredAs, which Restore writes
+ * before the next snapshot drops the row). A second click, or Restore all over a lead restored a moment
+ * ago, so never sends twice.
+ */
+export function stillLost(id: string, lost: LostLeadRow[], restored: ReadonlySet<string>, ledger: LeadLedger): LostLeadRow | undefined {
+  if (restored.has(id) || ledger[id]?.restoredAs) return undefined
+  return lost.find((l) => l.dispatchId === id)
+}
+
+/** Each lost lead's provider conversation found from its transcript (by its old pane and Orca session), read once per scan. */
+const lostConversations = new Map<string, Conversation | null>()
+
+/**
+ * The lost leads with their provider conversation filled in from their transcript when the ledger
+ * did not record it: a transcript (or its provider id) is what lets Restore continue the conversation
+ * (`resumable`). `find` stands in for the transcript lookup in tests.
+ */
+export function withConversations(found: FoundLead[], find: (f: FoundLead) => Conversation | null = transcriptOfLost): FoundLead[] {
+  return found.map((f) => {
+    if (f.conversation) return f
+    if (!lostConversations.has(f.dispatchId)) lostConversations.set(f.dispatchId, find(f))
+    const conversation = lostConversations.get(f.dispatchId)
+    return conversation ? { ...f, conversation } : f
+  })
+}
+
+function transcriptOfLost(f: FoundLead): Conversation | null {
+  if (!f.agentType || (!f.paneKey && !f.orcaSession)) return null
+  const found = findTranscript(f.paneKey ?? '', undefined, { orcaSession: f.orcaSession, provider: f.agentType })
+  const p = found.path ? found.source?.providerSession : null
+  return p?.id && p.provider === f.agentType ? { agent: f.agentType, id: p.id } : null
+}
+
+/** Pure: the runs a settled lost-lead scan must list: those of the leads still to confirm, and of the ledger's recent leads. */
+export function expectedRuns(shown: ShownLeads, ledger: LeadLedger, today: string): string[] {
+  const since = new Date(Date.parse(today) - LOST_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10)
+  const ids = new Set([...shown.live, ...shown.lost])
+  return [...new Set(Object.values(ledger).filter((e) => e && !e.restoredAs && !e.dismissedAt && (ids.has(e.dispatchId) || e.seen >= since)).map((e) => e.runId))]
+}
+
+/**
+ * Pure: the leads on screen now, by dispatch: live leads the ledger follows (each at its current
+ * dispatch) and the lost ones. A lead shown before (`prev`) whose run Orca has not listed in both the
+ * lost-lead scan and the lineage (`listed`) is kept as it was: settling by time must not forget a lead
+ * whose run Orca still has to list.
+ */
+export function shownNow(ledger: LeadLedger, live: LiveAgent[], lost: Pick<LostLeadRow, 'dispatchId' | 'checking'>[], prev: ShownLeads = { live: [], lost: [] }, listed: (runId: string) => boolean = () => true): ShownLeads {
+  const liveIds = new Set(live.map((a) => a.dispatch).filter((d): d is string => Boolean(d)))
+  const followed = (id: string) => Boolean(ledger[id]) && !ledger[id].restoredAs && !ledger[id].dismissedAt
+  const leads = Object.values(ledger).filter((e) => e && followed(e.dispatchId) && liveIds.has(currentDispatch(e.dispatchId, ledger))).map((e) => e.dispatchId)
+  const carried = (ids: string[]) => ids.filter((id) => followed(id) && !listed(ledger[id].runId) && !runsNow(ledger[id], live, ledger))
+  return { live: [...new Set([...leads, ...carried(prev.live)])], lost: [...new Set([...lost.map((l) => l.dispatchId), ...carried(prev.lost)])] }
 }
 
 /**
@@ -1196,6 +1308,7 @@ export async function snapshot(
   remote: () => RemoteHosts | null = () => hostPoller?.view() ?? null
 ): Promise<Snapshot> {
   const onDisk = readCoordinators(lineageSeam.coordinatorRoot)
+  if (!firstSnapshotAt) firstSnapshotAt = lostSeam.now()
   const coordinators: Coordinator[] = onDisk.map(({ key, name, repos, look, linearTeams, bots, sessions, sessionNotice, dir }) => ({ key, name, repos, look, linearTeams, bots, sessions, sessionNotice, handover: handoverStatus(dir), members: sessions?.members.map((m) => ({ ...m, agent: null })), workspaceId: null as string | null, session: null as AgentInfo | null, active: false }))
   try {
     refreshMemory(allRows, onLineage)
@@ -1205,6 +1318,8 @@ export async function snapshot(
       refreshBotData(orca, onLineage)
     }
     botsWereOn = botsOn
+    // Lost leads are read from Orca's runs, not from ps: also while ps is not answering yet.
+    refreshLostLeads(orca, onLineage)
     const worktrees = await ps()
     const roots = splitRoots(worktrees, onDisk.map(c => c.dir))
     const paired = remote()
@@ -1213,7 +1328,6 @@ export async function snapshot(
     for (const p of remotePanes) if (!remoteFirstSeen.has(p)) remoteFirstSeen.set(p, seenAt)
     for (const p of [...remoteFirstSeen.keys()]) if (!remotePanes.includes(p)) remoteFirstSeen.delete(p)
     refreshLineage(orca, onLineage, [...allRows.flatMap(r => r.agents.map(a => a.paneKey)), ...remotePanes], roots, paired !== null)
-    refreshLostLeads(orca, onLineage)
     // Folder workspaces (your coordinators live in them) have no identity key; ask the plugin API for their ids.
     // Only this machine's: an Orca that lists paired hosts' workspaces too may have the same path on one.
     // While a paired host has rows, the same list says which of them Orca can open here (remoteOpenIds).
@@ -1254,7 +1368,14 @@ export async function snapshot(
     const running = new Set(candidates.map((c) => c.entry.dispatchId))
     // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
     const all = umbrellaRows(marked, lineage.dispatchIdOf, ledgerNow, lineageAt > 0, UMBRELLAS_FILE, (line) => orca.log(line))
-    const lostLeads = lostLeadsOf(lostFound, { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, new Set([...restoredHere, ...running]))
+    // Across an Orca restart: until Orca's inventory settles, a lead shown before stays, as checking; once settled, what was shown is saved for the next start.
+    const liveAgents: LiveAgent[] = marked.flatMap((r) => r.agents.filter((a) => a.live !== false).map((a) => ({ dispatch: lineage.dispatchIdOf?.get(a.paneKey) ?? null, orcaSession: a.orcaSession, paneKey: a.paneKey })))
+    const shown = readShown(lostSeam.shownFile)
+    const settled = lineageAt > 0 && lostScanSettled(lostScan, expectedRuns(shown, ledgerNow, new Date().toISOString().slice(0, 10)), firstSnapshotAt, lostSeam.now(), lostSeam.settleMs)
+    lostSettled = settled
+    const lostLeads = restartLeadsOf(withConversations(lostFound), { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown, agents: liveAgents, settled, listedRuns: lostScan?.runs ?? [] }, new Set([...restoredHere, ...running]))
+    const lineageRuns = new Set((lineage.runs ?? []).map((r) => r.id))
+    if (settled) try { writeShown(shownNow(ledgerNow, liveAgents, lostLeads, shown, (runId) => Boolean(lostScan?.runs.includes(runId)) && lineageRuns.has(runId)), lostSeam.shownFile) } catch (e) { orca.log(`saving the shown leads failed: ${(e as Error).message}`) }
     allRows = all
     for (let i = 0; i < onDisk.length; i++) {
       const c = onDisk[i]
@@ -1311,7 +1432,12 @@ export async function snapshot(
     }
   } catch (e) {
     orca.log(`orca worktree ps failed, using workspace.list: ${(e as Error).message}`)
-    return { rows: (await fromApi(orca)).filter((r) => !isBotRow(r)), source: 'api', capacity: null, coordinators }
+    // Orca's CLI is not ready (a cold start): the leads shown before, and any the scan found, stay in the tree meanwhile.
+    let lostLeads: LostLeadRow[] = []
+    try {
+      lostLeads = restartLeadsOf(withConversations(lostFound), { ledger: readLeads(), owners: readOwners(), coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown: readShown(lostSeam.shownFile), agents: [], settled: lostSettled, listedRuns: lostScan?.runs ?? [] }, restoredHere)
+    } catch (err) { orca.log(`lost leads while Orca starts failed: ${(err as Error).message}`) }
+    return { rows: (await fromApi(orca)).filter((r) => !isBotRow(r)), source: 'api', capacity: null, coordinators, ...(lostLeads.length ? { lostLeads } : {}) }
   }
 }
 
@@ -1817,10 +1943,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   const restoringLeads = new Set<string>()
   orca.panels.handle('sidebar.restoreLeads', ({ dispatchIds }) => exclusive(restoringLeads, 'restore', async (): Promise<{ ok: boolean; error?: string; outcomes: RestoreOutcome[] }> => {
     const snap = latest?.source === 'cli' ? latest : await refresh()
-    const leads = (dispatchIds ?? []).map((id) => snap.lostLeads?.find((l) => l.dispatchId === id))
+    // A second click, or Restore all over a lead restored a moment ago: never sent twice (restoredHere and the ledger say so before the next snapshot does).
+    const kept = readLeads()
+    const leads = (dispatchIds ?? []).map((id) => stillLost(id, snap.lostLeads ?? [], restoredHere, kept))
     const missing = (dispatchIds ?? []).filter((_, i) => !leads[i])
-    const found = leads.filter((l): l is LostLead => Boolean(l))
     const outcomes: RestoreOutcome[] = missing.map((id) => ({ dispatchId: id, ok: false, code: 'failed', error: 'It is no longer listed as lost: it may have been restored already. Nothing was sent.' }))
+    // Shown from before Orca restarted, not yet listed by Orca again: nothing to restore from yet.
+    for (const l of leads.filter((l): l is LostLeadRow => Boolean(l?.checking))) outcomes.push({ dispatchId: l.dispatchId, ok: false, code: 'failed', error: 'Orca is still loading its records of this lead after starting: try again in a moment. Nothing was sent.' })
+    const found = leads.filter((l): l is LostLeadRow => Boolean(l) && !l!.checking)
     // A lead whose coordinator has no live session cannot be restored yet: its coordinator opens first.
     const asleep = found.filter((l) => !l.sender)
     for (const l of asleep) outcomes.push({ dispatchId: l.dispatchId, ok: false, code: 'asleep', coordinator: l.coordinator, error: `Open ${nameOfCoordinator(snap, l.coordinator)} first: Restore sends from the coordinator that runs this lead. Nothing was sent.` })
@@ -1877,6 +2007,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const coordinator = u?.entry.coordinator ?? l?.coordinator ?? 'you'
     const coordinatorName = nameOfCoordinator(snap, coordinator)
     if (!u && !l) return { ok: false, error: 'It is no longer listed as unlinked or lost. Nothing was sent.' }
+    if (l && !stillLost(l.dispatchId, [l], restoredHere, readLeads())) return { ok: false, error: 'It was brought back already. Nothing was sent.' }
+    if ((l as LostLeadRow | undefined)?.checking) return { ok: false, error: 'Orca is still loading its records of this lead after starting: try again in a moment. Nothing was sent.' }
     const plan = reattachPlan({ movedOn: moved, sender: u?.sender ?? l?.sender ?? null, memory: u ? relinks.get(u.key) : null, coordinatorName })
     if (!plan.ok) return { ok: false, error: `Can't reattach: ${plan.why}. Nothing was sent.` }
     if (l && !restoreFits(snap.capacity, 1).ok) return { ok: false, error: (restoreFits(snap.capacity, 1) as { error: string }).error }

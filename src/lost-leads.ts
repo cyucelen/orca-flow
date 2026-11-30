@@ -74,6 +74,8 @@ export type LeadRecord = {
   title: string
   agentType: string | null
   path: string | null
+  /** Its worktree's branch, when it had one. */
+  branch?: string | null
   paneKey: string
   orcaSession: string | null
   seen: string
@@ -196,7 +198,7 @@ export function rememberLeads(rows: WorkspaceRow[], lineage: Pick<Lineage, 'atte
     const entry: LeadRecord = {
       dispatchId: id, runId: attempt.runId, taskId: attempt.taskId, coordinator: a.coordinator,
       coordinatorHandle: handle, coordinatorPane: (handle && lineage.paneOf.get(handle)) ?? old?.coordinatorPane ?? before?.coordinatorPane ?? null,
-      title: a.title, agentType: a.agentType, path: row.path, paneKey: a.paneKey, orcaSession: a.orcaSession, seen: today,
+      title: a.title, agentType: a.agentType, path: row.path, ...((row.branch ?? old?.branch) ? { branch: row.branch ?? old?.branch } : {}), paneKey: a.paneKey, orcaSession: a.orcaSession, seen: today,
       ...(old?.restoredAs ? { restoredAs: old.restoredAs } : {}),
       ...(old?.dismissedAt ? { dismissedAt: old.dismissedAt } : {}),
       ...(conversation ? { conversation } : {}),
@@ -301,8 +303,16 @@ export function continuedDispatches(followUpOf: Map<string, string | null | unde
   return out
 }
 
-/** A lost lead before placement: what Orca says, plus the title and Orca session found for it. */
-export type FoundLead = Omit<LostLead, 'coordinator' | 'sender' | 'repo'> & { paneKey: string | null; orcaSession: string | null; conversation?: Conversation | null }
+/**
+ * A lost lead as the sidebar shows it (Snapshot.lostLeads): `branch`, from the ledger; `resumable`,
+ * its provider conversation is known (the ledger recorded it while it was live), so Restore continues
+ * that conversation, while without it Orca may start a fresh lead; `checking`, a lead the sidebar showed
+ * before Orca restarted whose record Orca has not listed yet (provisionalLeads): shown, not restorable yet.
+ */
+export type LostLeadRow = LostLead & { branch?: string | null; resumable?: boolean; checking?: boolean }
+
+/** A lost lead before placement: what Orca says, plus the title and Orca session found for it; `runHandle` is its run's coordinator terminal as run-list named it. */
+export type FoundLead = Omit<LostLeadRow, 'coordinator' | 'sender' | 'repo' | 'resumable'> & { paneKey: string | null; orcaSession: string | null; conversation?: Conversation | null; runHandle?: string | null }
 
 type Run = (args: string[], options?: { timeoutMs?: number }) => Promise<any>
 
@@ -326,8 +336,10 @@ export const genericTitle = (title: string | null | undefined, agent: string | n
  * continued (Restore, Relink, or its coordinator mailing it), and its tasks, to mark one whose task
  * moved on (movedOn: no Restore for it, only the user's Reattach). Titles: the ledger's, else the recovery file's, else the task's.
  */
-export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map<string, RecoveredLead> = new Map(), now = Date.now()): Promise<FoundLead[]> {
-  const runs: { id: string }[] = (await run(['orchestration', 'run-list', '--limit', '30', '--full']))?.runs ?? []
+export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map<string, RecoveredLead> = new Map(), now = Date.now(), seen?: { runs: string[] }): Promise<FoundLead[]> {
+  const runs: { id: string; coordinator_handle?: string | null }[] = (await run(['orchestration', 'run-list', '--limit', '30', '--full']))?.runs ?? []
+  // What this scan saw: the worker treats it as settled only when the runs it expects are listed (lostScanSettled).
+  if (seen) seen.runs = runs.map((r) => r?.id).filter((id): id is string => typeof id === 'string')
   const found: FoundLead[] = []
   let shows = 0
   const show = async (id: string): Promise<ShownWorker | null> => (await run(['orchestration', 'worker-show', '--dispatch', id, '--full']).catch(() => null)) as ShownWorker | null
@@ -398,7 +410,7 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
         dispatchId: id, runId: s.dispatch?.runId ?? r.id, taskId: s.dispatch?.taskId ?? '', title, agentType, worktreeId,
         path: worktreeId.split('::')[1] ?? kept?.path ?? null, lostAt: Date.parse(s.worker?.updatedAt ?? '') || now,
         paneKey: pane, orcaSession: kept?.orcaSession ?? saved?.orcaSession ?? null, cause: causes.get(id) ?? 'restart', ...(moved ? { movedOn: moved } : {}),
-        ...(kept?.conversation ? { conversation: kept.conversation } : {})
+        ...(kept?.conversation ? { conversation: kept.conversation } : {}), ...(kept?.branch ? { branch: kept.branch } : {}), runHandle: r.coordinator_handle ?? null
       })
     }
   }
@@ -462,14 +474,87 @@ export function repoOf(path: string | null, coordinator: string): string {
   return parent === 'coordinators' ? parts[parts.length - 1] : parent
 }
 
-/** Pure: the lost leads as the sidebar shows them: placed, with the terminal each Restore sends from. */
-export function placeAll(found: FoundLead[], ctx: { ledger: LeadLedger; owners: Owners; coordinators: Pick<CoordinatorInfo, 'key' | 'dir' | 'sessions'>[]; runs: { id: string; terminal: string | null }[]; live: Map<string, string> }): LostLead[] {
+/**
+ * Pure: the lost leads as the sidebar shows them: placed, with the terminal each Restore sends from,
+ * and whether its conversation is known (`resumable`). The run's coordinator terminal comes from the
+ * lineage, else from the scan's own run list (`runHandle`): the lineage may not have loaded yet at
+ * startup, and placement must not wait for it. A `checking` lead has no sender: it is not restorable
+ * until Orca lists it.
+ */
+export function placeAll(found: FoundLead[], ctx: { ledger: LeadLedger; owners: Owners; coordinators: Pick<CoordinatorInfo, 'key' | 'dir' | 'sessions'>[]; runs: { id: string; terminal: string | null }[]; live: Map<string, string> }): LostLeadRow[] {
   return found.map((f) => {
-    const runHandle = ctx.runs.find((r) => r.id === f.runId)?.terminal ?? null
+    const runHandle = ctx.runs.find((r) => r.id === f.runId)?.terminal ?? f.runHandle ?? null
     const coordinator = placeLostLead(f, { ...ctx, runHandle })
-    const { paneKey: _pane, orcaSession: _session, conversation: _conversation, ...lead } = f
-    return { ...lead, coordinator, repo: repoOf(f.path, coordinator), sender: senderFor({ ...f, coordinator }, { ...ctx, runHandle }) }
+    const { paneKey: _pane, orcaSession: _session, conversation, runHandle: _handle, ...lead } = f
+    return { ...lead, coordinator, repo: repoOf(f.path, coordinator), resumable: Boolean(conversation ?? ctx.ledger[f.dispatchId]?.conversation), sender: f.checking ? null : senderFor({ ...f, coordinator }, { ...ctx, runHandle }) }
   }).sort((a, b) => a.lostAt - b.lostAt || a.dispatchId.localeCompare(b.dispatchId))
+}
+
+// ---------- across an Orca restart ----------
+
+/**
+ * The leads the sidebar last showed once Orca's inventory had settled: the live leads (by dispatch)
+ * and the lost ones. Read at startup, while Orca's run and worker lists still answer late, empty or
+ * partially, so a lead that was on screen before the restart does not vanish meanwhile.
+ */
+export const SHOWN_FILE = join(homedir(), '.orca-flow', 'leads-shown.json')
+export type ShownLeads = { live: string[]; lost: string[] }
+
+export function readShown(path = SHOWN_FILE): ShownLeads {
+  const d = readJson<Partial<ShownLeads>>(path)
+  const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  return { live: ids(d?.live), lost: ids(d?.lost) }
+}
+
+/** Writes the shown leads when they changed; returns whether it wrote. */
+export function writeShown(shown: ShownLeads, path = SHOWN_FILE): boolean {
+  const next = { live: [...new Set(shown.live)].sort(), lost: [...new Set(shown.lost)].sort() }
+  const before = readShown(path)
+  if (JSON.stringify(before) === JSON.stringify(next) && existsSync(path)) return false
+  writeJsonFile(path, next)
+  return true
+}
+
+/** A live agent as the restart checks see it: its dispatch (lineage), Orca session and pane. */
+export type LiveAgent = { dispatch: string | null; orcaSession: string | null; paneKey: string; conversation?: Conversation | null }
+
+/** Pure: whether a ledger entry's conversation runs now in one of `live` (by its current dispatch, else by conversation, Orca session or pane). */
+export function runsNow(entry: LeadRecord, live: LiveAgent[], ledger: LeadLedger): boolean {
+  const current = currentDispatch(entry.dispatchId, ledger)
+  return live.some((a) => (a.dispatch && (a.dispatch === entry.dispatchId || a.dispatch === current)) || sameConversation(entry, { conversation: a.conversation ?? null, orcaSession: a.orcaSession, paneKey: a.paneKey }))
+}
+
+/**
+ * Pure: the leads to show as `checking` while Orca's inventory settles after a start: every lead the
+ * sidebar showed last time (`shown`, live or lost) that the ledger still follows (not continued,
+ * not dismissed), does not run now and is not among the leads the scan found, in a run the scan has not
+ * listed yet (`listedRuns`). Each is placed by its ledger entry, so it shows under the coordinator it was
+ * under before.
+ */
+export function provisionalLeads(shown: ShownLeads, ledger: LeadLedger, live: LiveAgent[], found: Set<string>, listedRuns: string[] = []): FoundLead[] {
+  const out: FoundLead[] = []
+  for (const id of new Set([...shown.live, ...shown.lost])) {
+    const e = ledger[id]
+    // A lead of a run the scan has listed has its answer: lost (in `found`) or not (finished, continued).
+    if (!e || e.restoredAs || e.dismissedAt || found.has(id) || listedRuns.includes(e.runId) || runsNow(e, live, ledger)) continue
+    out.push({
+      dispatchId: id, runId: e.runId, taskId: e.taskId, title: e.title || e.agentType || 'Lead', agentType: e.agentType, worktreeId: e.path ? `ledger::${e.path}` : '',
+      path: e.path, lostAt: Date.parse(e.seen) || 0, paneKey: e.paneKey || null, orcaSession: e.orcaSession, cause: 'restart', checking: true,
+      ...(e.conversation ? { conversation: e.conversation } : {}), ...(e.branch ? { branch: e.branch } : {}), runHandle: e.coordinatorHandle
+    })
+  }
+  return out
+}
+
+/**
+ * Pure: whether the last lost-lead scan saw Orca's settled inventory: it ran, and its run list holds
+ * the run of every lead still waiting to be confirmed (`expected`). After `maxWaitMs` from the first
+ * snapshot it counts as settled anyway: a run Orca no longer lists is gone, not late.
+ */
+export function lostScanSettled(scan: { at: number; runs: string[] } | null, expected: string[], startedAt: number, now: number, maxWaitMs: number): boolean {
+  if (now - startedAt >= maxWaitMs) return Boolean(scan)
+  if (!scan) return false
+  return scan.runs.length > 0 ? expected.every((r) => scan.runs.includes(r)) : expected.length === 0
 }
 
 // ---------- restore ----------
