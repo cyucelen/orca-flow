@@ -63,8 +63,28 @@ splitCoord.split = projectSplit(splitCoord, [homeRow(splitMain), ...splitRows], 
     run: a === breitner || a === des ? 'run-fixture-des' : 'run-fixture-adopt', parent: a === verifier ? services.paneKey : null })) })
 if (!splitCoord.split) throw new Error('Split preview lacks verified fixture owners')
 const splitFixture = { ...fixture, coordinators: [splitCoord], rows: splitRows }
+// ?lost=1: this morning's restart (src/lost-leads-fixture.ts) through the real detection and placement:
+// acme and orca-flow awake, each with the leads Orca abandoned drawn asleep under it.
+const LL = await import('../src/lost-leads.ts')
+const FX = await import('../src/lost-leads-fixture.ts')
+const fake = async (args) => {
+  const flag = (n) => args[args.indexOf(n) + 1]
+  if (args[1] === 'run-list') return { runs: FX.RUNS }
+  if (args[1] === 'worker-list') return { workers: (args.includes('--terminal-state') ? FX.RETAINED : FX.NEWEST)[flag('--run')] ?? [] }
+  if (args[1] === 'worker-show') return FX.SHOWN[flag('--dispatch')] ?? { dispatch: { followUpOf: null }, worker: {} }
+  if (args[1] === 'task-list') return { tasks: FX.TASKS[flag('--run')] ?? [] }
+}
+const lostFound = await LL.findLostLeads(fake, {}, new Map(FX.RECOVERED.map((l) => [l.pane, { title: l.title, agentType: l.agent, orcaSession: l.orcaSession }])), FX.NOW)
+const lostLeads = LL.placeAll(lostFound, { ledger: {}, owners: FX.OWNERS, coordinators: FX.COORDINATORS, runs: FX.RUNS.map((r) => ({ id: r.id, terminal: r.coordinator_handle })), live: FX.LIVE })
+const lostCoord = (key, session) => { const m = { ...member(session), workspaceId: `folder:${key}` }; return { key, name: key, repos: [], workspaceId: m.workspaceId, session, sessions: { version: 1, current: m.id, members: [m] }, members: [m] } }
+const acmeMain = agent('acme-main', 'claude', 'Acme coordination', { coordinator: 'acme', model: { source: 'seen', name: 'Opus 5.5' } })
+const flowMain = agent('flow-main', 'claude', 'Orca Flow coordination', { coordinator: 'orca-flow', model: { source: 'seen', name: 'Opus 5.5' } })
+const germany = agent('germany', 'claude', 'Germany shift scheduling rule set templates', { coordinator: 'acme', dispatch: 'open', state: 'waiting', model: { source: 'seen', name: 'Opus 5.5' } })
+const keep = agent('keep', 'claude', 'Orca Flow agent state loss', { coordinator: 'orca-flow', dispatch: 'open', model: { source: 'seen', name: 'Opus 5.5' } })
+const lostFixture = { ...fixture, coordinators: [lostCoord('acme', acmeMain), lostCoord('orca-flow', flowMain)], lostLeads,
+  rows: [row('folder:acme', germany, { repo: 'acme', path: '/fixture/acme', folderOf: 'acme', branch: null, main: true, lastActivityAt: T - 9 * MIN }), row('flow:keep', keep, { repo: 'orca-flow', lastActivityAt: T - 2 * MIN })] }
 const bridge = `<script>
-const fixture = new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
+const fixture = new URLSearchParams(location.search).has('lost') ? ${JSON.stringify(lostFixture).replaceAll('<', '\\u003c')} : new URLSearchParams(location.search).has('split') ? ${JSON.stringify(splitFixture).replaceAll('<', '\\u003c')} : ${JSON.stringify(fixture).replaceAll('<', '\\u003c')};
 fixture.features = { linear: new URLSearchParams(location.search).get('linear') !== 'off', tokenSpeed: new URLSearchParams(location.search).get('speed') !== 'off' };
 const listeners = new Map();
 window.previewCalls = [];
@@ -100,6 +120,11 @@ window.orca = { plugin: {
    const m={id:'first-member',workspaceId:'folder:'+data.key,orcaSession:a.orcaSession,agentType:a.agentType,title:a.title,paneKey:a.paneKey,terminals:[a.terminal],agent:a,lastAgent:a};
    c.session=a;c.workspaceId=m.workspaceId;c.members=[m];c.sessions={version:1,current:m.id,members:[m]};firstPending=false;
    listeners.get('sidebar.changed')?.(structuredClone(fixture));return {ok:true,kind:'started'};
+  }
+  if(name==='sidebar.restoreLeads') {
+   // Synthetic Restore: each lead comes back after a moment; the fixture's own leads only.
+   await new Promise(resolve=>setTimeout(resolve,900));
+   return {ok:true,outcomes:data.dispatchIds.map(id=>({dispatchId:id,ok:true,restored:{dispatchId:'ctx_preview_'+id.slice(4,8),taskId:'task_preview',terminal:'term_preview',delivery:'reopened'}}))};
   }
   if(name==='sidebar.handover') {
    c.handover={provider:data.provider,phase:'launching'};
