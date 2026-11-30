@@ -38,7 +38,7 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
-import { findLostLeads, markRestored, ownRestored, placeAll, readLeads, readRecoveredLeads, rememberLeads, restoreFits, restoreLead, writeLeads, type FoundLead, type LeadLedger } from './lost-leads.ts'
+import { classifyUnlinked, factOf, findLostLeads, ledgerEntryOf, linkLedger, linkState, markRestored, movedOn, ownRestored, placeAll, readLeads, readRecoveredLeads, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, senderFor, unlinkedCandidates, writeLeads, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveProbe, type RelinkMemory, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1027,6 +1027,105 @@ export function lostLeadsOf(found: FoundLead[], ctx: Parameters<typeof placeAll>
 }
 
 /**
+ * Relink (src/lost-leads.ts): a lead running again without its dispatch is found on every scan, from
+ * the ledger and Orca's lineage. What Orca says about its dead dispatch and its run's tasks is read in
+ * the background (a snapshot never waits on it); `relinks` holds each conversation's attempts.
+ */
+const linkFacts = new Map<string, { fact: DispatchFact | null; at: number }>()
+const runTasks = new Map<string, { tasks: TaskFact[]; at: number }>()
+const relinks = new Map<string, RelinkMemory>()
+let linkLoading = false
+/** What Orca said about an unlinked lead's dispatch and its run's tasks is read again after this. */
+const LINK_FACT_MS = 60_000
+
+function refreshLinkFacts(orca: OrcaWorkerApi, onLoaded: () => void, candidates: UnlinkedCandidate[], now = Date.now()): void {
+  if (linkLoading || !candidates.length) return
+  // A dead dispatch stays dead, but its task can move on (a retry): both are read again each minute.
+  const stale = (at: number | undefined) => at === undefined || now - at > LINK_FACT_MS
+  const ids = [...new Set(candidates.map((c) => c.entry.dispatchId))].filter((id) => stale(linkFacts.get(id)?.at))
+  const runIds = [...new Set(candidates.map((c) => linkFacts.get(c.entry.dispatchId)?.fact?.runId ?? c.entry.runId))].filter((id) => stale(runTasks.get(id)?.at))
+  if (!ids.length && !runIds.length) return
+  linkLoading = true
+  const run = orcaRunner(ORCA_BIN)
+  void (async () => {
+    for (const id of ids) {
+      const shown = await run(['orchestration', 'worker-show', '--dispatch', id, '--full']).catch(() => undefined)
+      if (shown === undefined) continue
+      const fact = factOf(shown)
+      // The latest dispatch of its task: a retry or follow-up there means the task moved on (movedOn).
+      if (fact?.taskId) fact.latestOfTask = (await run(['orchestration', 'dispatch-show', '--task', fact.taskId, '--full']).catch(() => null))?.dispatch?.id ?? null
+      linkFacts.set(id, { fact, at: Date.now() })
+    }
+    for (const id of runIds) {
+      const listed = await run(['orchestration', 'task-list', '--run', id]).catch(() => undefined)
+      if (Array.isArray(listed?.tasks)) runTasks.set(id, { tasks: listed.tasks, at: Date.now() })
+    }
+  })().catch((e: Error) => orca.log(`relink reads failed: ${e.message}`)).finally(() => { linkLoading = false; onLoaded() })
+}
+
+/**
+ * Pure: the provider conversation a live agent runs: from its summary when that is bound to its own
+ * Orca conversation (as resumeIdOf reads it), else from its transcript source (`source`), else none.
+ */
+export function conversationOfAgent(a: AgentInfo, source: (a: AgentInfo) => { provider: string; id: string } | null | undefined = () => null): Conversation | null {
+  const s = a.summary
+  if (a.agentType && s?.providerSession?.provider === a.agentType && (!a.orcaSession || s.orcaSession === a.orcaSession) && s.providerSession.id && s.providerSession.id !== a.orcaSession) return { agent: a.agentType, id: s.providerSession.id }
+  const found = a.agentType ? source(a) : null
+  return found?.id && found.provider === a.agentType ? { agent: a.agentType, id: found.id } : null
+}
+
+/** Pure: the live agents with a terminal and no dispatch bound to their pane: who may be an unlinked lead. */
+export function liveProbes(rows: WorkspaceRow[], attemptOf: Map<string, unknown> | undefined, conversationOf: (a: AgentInfo) => Conversation | null): LiveProbe[] {
+  return rows.flatMap((r) => r.agents.filter((a) => a.live !== false && a.terminal && !attemptOf?.has(a.paneKey))
+    .map((a) => ({ paneKey: a.paneKey, terminal: a.terminal, orcaSession: a.orcaSession, agentType: a.agentType, conversation: conversationOf(a), state: a.state, coordinator: a.coordinator, title: a.title })))
+}
+
+/** Pure: the rows with each unlinked lead marked on its agent, and placed under its coordinator when nothing else placed it. */
+export function withUnlinked(rows: WorkspaceRow[], unlinked: UnlinkedLead[]): WorkspaceRow[] {
+  if (!unlinked.length) return rows
+  const byPane = new Map(unlinked.map((u) => [u.agent.paneKey, u]))
+  return rows.map((r) => r.agents.some((a) => byPane.has(a.paneKey)) ? { ...r, agents: r.agents.map((a) => {
+    const u = byPane.get(a.paneKey)
+    return u ? { ...a, unlinked: u.unlinked, coordinator: a.coordinator === 'you' ? u.entry.coordinator : a.coordinator } : a
+  }) } : r)
+}
+
+/** Records a relink: the old dispatch continues as the new one, with the conversation's history; the lead's pane is its coordinator's. */
+function recordRelink(orca: OrcaWorkerApi, u: UnlinkedLead, restored: { dispatchId: string; taskId: string; terminal: string; delivery: string }): void {
+  try {
+    const here = restored.terminal === u.agent.terminal
+    writeLeads(linkLedger(readLeads(), u.entry.dispatchId, {
+      dispatchId: restored.dispatchId, taskId: restored.taskId, runId: u.fact.runId ?? u.entry.runId, title: u.agent.title,
+      paneKey: here ? u.agent.paneKey : '', orcaSession: here ? u.agent.orcaSession : u.entry.orcaSession,
+      ...((u.agent.conversation ?? u.entry.conversation) ? { conversation: (u.agent.conversation ?? u.entry.conversation)! } : {})
+    }))
+    if (here) writeOwners(ownRestored(readOwners(), u.entry.coordinator, [u.agent.paneKey, u.agent.orcaSession]))
+  } catch (e) { orca.log(`recording relinked lead ${u.entry.dispatchId} failed: ${(e as Error).message}`) }
+}
+
+/**
+ * Relinks one unlinked lead in the background, one attempt per conversation at a time (`relinks`):
+ * mails its dead dispatch from its coordinator (relinkLead), records the result in the ledger, and on
+ * failure remembers why, so relinkDecision waits before the same sender tries again.
+ */
+function startRelink(orca: OrcaWorkerApi, u: UnlinkedLead, onLoaded: () => void): void {
+  const prev = relinks.get(u.key)
+  if (prev?.inFlight || !u.sender || !u.agent.terminal) return
+  relinks.set(u.key, { failures: prev?.failures ?? 0, at: prev?.at ?? 0, sender: prev?.sender ?? null, code: prev?.code ?? '', error: prev?.error ?? '', inFlight: true })
+  const fail = (code: string, error: string) => relinks.set(u.key, { failures: (prev?.failures ?? 0) + 1, at: Date.now(), sender: u.sender, code, error })
+  orca.log(`relinking lead ${u.entry.dispatchId} (${u.agent.title}) in ${u.agent.terminal} from ${u.sender}`)
+  relinkLead(orcaRunner(ORCA_BIN), { dispatchId: u.entry.dispatchId, runId: u.fact.runId ?? u.entry.runId, taskId: u.fact.taskId ?? u.entry.taskId, coordinator: u.entry.coordinator, agentType: u.entry.agentType, terminal: u.agent.terminal }, u.sender)
+    .then((o) => {
+      if (o.restored) recordRelink(orca, u, o.restored)
+      orca.log(o.ok ? `relinked lead ${u.entry.dispatchId} as ${o.restored?.dispatchId}${o.warnings?.length ? ` (${o.warnings.join(' ')})` : ''}` : `relinking lead ${u.entry.dispatchId} failed: ${o.error}`)
+      if (o.ok) relinks.delete(u.key)
+      else fail(o.code === 'unbound' ? 'consumer_fenced' : o.code ?? 'failed', o.error ?? 'Orca refused it')
+    })
+    .catch((e: Error) => fail('failed', e.message))
+    .finally(() => { lineageAt = 0; linkFacts.delete(u.entry.dispatchId); onLoaded() })
+}
+
+/**
  * What Orca said about bots at the last read: `orca bot list` (null until it answered once) and
  * `orca automations list`. Both are slow-ish CLI calls, so they are read in the background at most
  * once a minute and a snapshot never waits on them; a failed read keeps the last good one.
@@ -1128,16 +1227,31 @@ export async function snapshot(
     const localPs = fromPs(worktrees, store, idByPath, quietPane, openedBy)
     const routed = withRoutes(assignCoordinators(localPs, onDisk, lineage, owners), lineage.dispatchIdOf, readRoutes())
     const modeled = withModels(routed, lineage.dispatchIdOf, readRouteChoices(), (a) => a.paneKey ? seenModel(findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType })) : null)
-    // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
-    const remembered = rememberOwners(modeled, owners)
-    if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
-    // Record every live lead's coordinator and run, so a lead Orca abandons in a restart is placed and restored (src/lost-leads.ts).
+    // Each live agent's provider conversation (Claude session, Codex thread): the same in every terminal it is resumed in.
+    const transcriptConversation = (a: AgentInfo) => { const f = findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType }); return f.path ? f.source?.providerSession ?? null : null }
+    const conversationOf = (a: AgentInfo) => conversationOfAgent(a, transcriptConversation)
+    // Record every live lead's coordinator, run and conversation, so a lead whose process exits is placed, restored and relinked (src/lost-leads.ts).
     const ledger = readLeads()
-    const leads = lineageAt > 0 ? rememberLeads(modeled, lineage, ledger) : null
+    const leads = lineageAt > 0 ? rememberLeads(modeled, lineage, ledger, undefined, conversationOf) : null
     if (leads) try { writeLeads(leads) } catch (e) { orca.log(`saving leads failed: ${(e as Error).message}`) }
+    const ledgerNow: LeadLedger = leads ?? ledger
+    // A lead running again in a terminal with no dispatch: marked on its row, and relinked once it is idle.
+    const candidates = lineageAt > 0 ? unlinkedCandidates(liveProbes(modeled, lineage.attemptOf, conversationOf), ledgerNow, lineage.attemptOf) : []
+    refreshLinkFacts(orca, onLineage, candidates)
+    const unlinked = classifyUnlinked(candidates, {
+      facts: new Map([...linkFacts].map(([id, f]) => [id, f.fact])), tasks: new Map([...runTasks].map(([id, t]) => [id, t.tasks])),
+      live: lineage.paneOf, runs: lineage.runs ?? [], ledger: ledgerNow, coordinators: onDisk, memory: relinks, nameOf: (key) => nameOfCoordinator({ coordinators }, key)
+    })
+    for (const u of unlinked) if (u.decision.relink) startRelink(orca, u, onLineage)
+    const marked = withUnlinked(modeled, unlinked)
+    // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
+    const remembered = rememberOwners(marked, owners)
+    if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
+    // A lead that runs again is relinked, not restored: its lost row goes.
+    const running = new Set(candidates.map((c) => c.entry.dispatchId))
     // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
-    const all = umbrellaRows(modeled, lineage.dispatchIdOf, leads ?? ledger, lineageAt > 0, UMBRELLAS_FILE, (line) => orca.log(line))
-    const lostLeads = lostLeadsOf(lostFound, { ledger: leads ?? ledger, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, restoredHere)
+    const all = umbrellaRows(marked, lineage.dispatchIdOf, ledgerNow, lineageAt > 0, UMBRELLAS_FILE, (line) => orca.log(line))
+    const lostLeads = lostLeadsOf(lostFound, { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf }, new Set([...restoredHere, ...running]))
     allRows = all
     for (let i = 0; i < onDisk.length; i++) {
       const c = onDisk[i]
@@ -2275,11 +2389,50 @@ export default function activate(orca: OrcaWorkerApi): void {
       const refused = refusedRemote(workspaceId, pane)
       if (refused) return { ok: false, error: refused }
       const { rows } = await refresh()
+      const lead = await resumeLeadByMail(rows, { workspaceId, pane })
+      if (lead.mailed) { refreshSoon(); return lead.outcome }
       const outcome = await resumeFolderConversation(rows, { workspaceId, pane }, { ...resumeIo, open: async (w, terminal) => (await openChat({ workspaceId: w, terminal })).opened, terminals: terminalsNow }, folderResumes)
       refreshSoon()
-      return outcome
+      return lead.note && outcome.ok ? { ...outcome, note: lead.note } : outcome
     } catch (e) { return { ok: false, error: (e as Error).message } }
   }, () => ({ ok: false, error: 'This conversation is already being resumed.' })))
+
+  /**
+   * Resume on an Asleep lead row (src/lost-leads.ts resumeRoute): when the ledger's dispatch for its
+   * conversation is dead, its task did not move on and its coordinator has a live session, mails that
+   * dispatch (relinkLead): Orca reopens the conversation bound to its run, and its terminal is shown.
+   * Otherwise Orca's plain resume runs, with the reason it comes back without its link.
+   */
+  async function resumeLeadByMail(rows: WorkspaceRow[], target: { workspaceId: string; pane: string }): Promise<{ mailed: true; outcome: { ok: boolean; error?: string; note?: string } } | { mailed: false; note: string | null }> {
+    const row = rows.find((r) => r.id === target.workspaceId && r.folderOf && r.agents[0]?.paneKey === target.pane)
+    const a = row?.agents[0]
+    if (!row || !a || !asleep(row)) return { mailed: false, note: null }
+    const ledger = readLeads()
+    const conversation = row.resumeId && a.agentType ? { agent: a.agentType, id: row.resumeId } : null
+    const entry = ledgerEntryOf({ conversation, orcaSession: a.orcaSession, paneKey: a.paneKey }, ledger)
+    if (!entry) return { mailed: false, note: null }
+    const fact = factOf(await run(['orchestration', 'worker-show', '--dispatch', entry.dispatchId, '--full']).catch(() => null))
+    if (fact?.taskId) fact.latestOfTask = (await run(['orchestration', 'dispatch-show', '--task', fact.taskId, '--full']).catch(() => null))?.dispatch?.id ?? null
+    const tasks: TaskFact[] = (await run(['orchestration', 'task-list', '--run', fact?.runId ?? entry.runId]).catch(() => null))?.tasks ?? []
+    const moved = movedOn(tasks.find((t) => t.id === (fact?.taskId ?? entry.taskId)), entry.dispatchId, fact)
+    const runHandle = (lineage.runs ?? []).find((r) => r.id === entry.runId)?.terminal ?? null
+    const sender = senderFor({ dispatchId: entry.dispatchId, runId: entry.runId, coordinator: entry.coordinator }, { runHandle, live: lineage.paneOf, ledger, coordinators: readCoordinators() })
+    const coordinatorName = nameOfCoordinator(latest ?? { coordinators: [] }, entry.coordinator)
+    const route = resumeRoute({ entry, link: linkState(fact, '', lineage.paneOf), movedOn: moved, sender, coordinatorName })
+    if (!route.mail) return { mailed: false, note: route.note }
+    const o = await relinkLead(run, { dispatchId: entry.dispatchId, runId: fact?.runId ?? entry.runId, taskId: fact?.taskId ?? entry.taskId, coordinator: entry.coordinator, agentType: entry.agentType, terminal: null }, sender!, coordinatorName)
+    if (!o.restored) return { mailed: true, outcome: { ok: false, error: o.error ?? 'Orca did not reopen it. Nothing else was started.' } }
+    try {
+      const pane = terminalPane((await run(['terminal', 'show', '--terminal', o.restored.terminal]).catch(() => null))?.terminal)
+      writeLeads(linkLedger(readLeads(), entry.dispatchId, { dispatchId: o.restored.dispatchId, taskId: o.restored.taskId, paneKey: pane ?? '', orcaSession: a.orcaSession, title: entry.title, ...((entry.conversation ?? conversation) ? { conversation: (entry.conversation ?? conversation)! } : {}) }))
+      writeOwners(ownRestored(readOwners(), entry.coordinator, [pane, a.orcaSession]))
+    } catch (e) { orca.log(`recording resumed lead ${entry.dispatchId} failed: ${(e as Error).message}`) }
+    lineageAt = 0
+    const shown = (await openChat({ workspaceId: row.id, terminal: o.restored.terminal })).opened
+    if (o.warnings?.length) orca.log(`resumed lead ${entry.dispatchId} as ${o.restored.dispatchId}: ${o.warnings.join(' ')}`)
+    if (!o.ok) return { mailed: true, outcome: { ok: false, error: o.error } }
+    return { mailed: true, outcome: shown ? { ok: true } : { ok: false, error: 'It was reopened with its coordinator link, but its terminal could not be shown.' } }
+  }
 
   // Option+1..9 (contributes.keybindings): open the nth chat of the tree, as a click on its row does.
   // The panel stores its folded groups, so the numbers skip what it hides, as its own key handler does.
