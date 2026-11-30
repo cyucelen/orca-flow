@@ -526,6 +526,9 @@ button.item.coord { padding: 5px 6px; }
 .rstatus.status-icon:focus-visible { outline: 2px solid color-mix(in srgb, var(--ask) 70%, transparent); outline-offset: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .rstatus.sleeping { color: var(--faint); }
+/* A lead running without its coordinator link (view.ts unlinkedMark): quiet while it relinks on its own, warn when someone must act. */
+.rstatus.unlinked { color: var(--muted); }
+.rstatus.unlinked.warn { color: var(--warn); }
 .btn .rstatus { color: inherit; font-size: inherit; max-width: none; }
 
 /* Linear: pinned under Up next (.attention) and Bots, above Analytics. The tree scrolls above it; open, it

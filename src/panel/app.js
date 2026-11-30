@@ -835,11 +835,15 @@ async function resumeAsleep(workspaceId        , pane        )                {
   const target = `agent:${pane}`
   if (ui.status.get(target)?.tone === 'pending') return
   let starting = ''
+  let note = ''
   await inline(target, 'Opening…', 'Opened', async () => {
-    const r = await orca.plugin.request('sidebar.resumeConversation', { workspaceId, pane }, { timeoutMs: 90_000 })
+    const r = await orca.plugin.request('sidebar.resumeConversation', { workspaceId, pane }, { timeoutMs: 150_000 })
     if (r.starting) starting = r.error ?? 'The conversation is still resuming in its terminal, which is shown.'
+    if (r.ok && r.note) note = r.note
     return r
-  }, () => !starting)
+  }, () => !starting && !note)
+  // Resumed without its coordinator link (its coordinator asleep, its task moved on): said, not called done.
+  if (note) { ui.status.set(target, { text: 'Opened, not linked', tone: 'warn', detail: note }); draw(); return }
   if (!starting) return
   ui.status.set(target, { text: 'Still starting', tone: 'warn', detail: starting })
   draw()
