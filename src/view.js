@@ -1502,15 +1502,19 @@ function agentLine(p        , all             , coordinators               , sof
   // Its lines and focus bar; its character leaves out the spinning badge, the ring's shimmer shows it working.
   const lines = `${deco}${current ? FOCUS : ''}`
   // A lead that reported worker_done leaves its worktree ready for cleanup: offer remove on the row.
-  // A button cannot hold a button, so this row is a div whose name opens the session.
-  // An umbrella's row is a div too: its fold button, with the rollup that stays visible folded, sits beside the name.
-  // So is a lead whose task moved on: Reattach on the row (its menu has it too); a click on its name still opens it.
+  // An umbrella's row is a div, and the whole row is the open target (like a lead's button row): only its chevron folds the builds.
+  // A lead whose task moved on gets Reattach on the row (its menu has it too).
   const rm = removable(p, all) && !status
   const reattach = Boolean(p.a.unlinked?.reattach && 'ok' in p.a.unlinked.reattach && !status)
-  if (rm || umbrella || reattach) {
-    const fold = umbrella ? umbrellaFold(p, ui.folded.has(umbrellaKey(p))) : ''
+  const removeBtn = rm ? `<button class="act" data-remove="${esc(p.row.id)}" data-target="agent:${esc(p.a.paneKey)}">remove</button>` : ''
+  const reattachBtn = reattach ? `<button class="act" data-reattach="${esc(p.a.paneKey)}" data-tip="${esc(p.a.unlinked .detail)}">Reattach</button>` : ''
+  if (umbrella) {
     const name = esc(nameOf(p.a, p.row))
-    return `<div class="${cls}${umbrella ? ' umbrella' : ''}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p, rm ? undefined : coordinators)} role="button" tabindex="0">${umbrella ? `<span class="umb-name">${name}</span>${umbrellaSum(p, umbrella)}` : name}</span><span class="r">${right}</span>${fold}${reattach ? `<button class="act" data-reattach="${esc(p.a.paneKey)}" data-tip="${esc(p.a.unlinked .detail)}">Reattach</button>` : ''}${rm ? `<button class="act" data-remove="${esc(p.row.id)}" data-target="agent:${esc(p.a.paneKey)}">remove</button>` : ''}</div>`
+    return `<div class="${cls} umbrella" ${openAttrs(p, rm ? undefined : coordinators)} role="button" tabindex="0" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t"><span class="umb-name">${name}</span>${umbrellaSum(umbrella)}</span><span class="r">${right}</span>${umbrellaFold(p, ui.folded.has(umbrellaKey(p)))}${reattachBtn}${removeBtn}</div>`
+  }
+  // A button cannot hold a button, so a removable or reattachable row is a div whose name opens the session.
+  if (rm || reattach) {
+    return `<div class="${cls}" ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t" ${openAttrs(p, rm ? undefined : coordinators)} role="button" tabindex="0">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span>${reattachBtn}${removeBtn}</div>`
   }
   return `<button class="${cls}" ${openAttrs(p, coordinators)} ${menu}>${lines}${agentCharacter(p.a, p.row, all, 20, false)}${modelBadge(p.a, mixed)}<span class="t">${esc(nameOf(p.a, p.row))}</span><span class="r">${right}</span></button>`
 }
@@ -1768,8 +1772,8 @@ export function umbrellaMenuPlan(snap                        , pane        )    
   return { current: current ? choose(current) : null, choices }
 }
 
-/** The umbrella row's summary, under its name: it stays when the builds are folded, and a click on it folds or unfolds them. */
-const umbrellaSum = (p        , r        ) => `<span class="umb-sum${r.needs ? ' needs' : ''}" data-fold="${esc(umbrellaKey(p))}">${esc(rollupText(r))}</span>`
+/** The umbrella row's summary, under its name: plain text that stays when the builds are folded (a click on it is a click on the row). */
+const umbrellaSum = (r        ) => `<span class="umb-sum${r.needs ? ' needs' : ''}">${esc(rollupText(r))}</span>`
 
 /** The chevron that folds the builds under an umbrella row. */
 function umbrellaFold(p        , folded         )         {

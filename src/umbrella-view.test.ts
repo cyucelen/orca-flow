@@ -106,18 +106,61 @@ test('a lead linked under one of its own workers does not loop the tree', () => 
 test('the umbrella row sums up its builds and how many wait on you, builds and their workers alike', () => {
   const { main } = render(breitner(), emptyUi())
   // BOU-4286's worker asks, BOU-4225 asks itself, BOU-4354 only works: 3 builds, 2 need you.
-  assert.match(main, /<span class="umb-sum needs" data-fold="umbrella:p-triage">3 builds · 2 need you<\/span>/)
+  assert.match(main, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
   assert.match(main, /class="umb-fold" data-fold="umbrella:p-triage" aria-expanded="true"/, 'expanded by default')
   const quiet = breitner()
   quiet.rows[2].agents[1].state = 'working'; quiet.rows[2].agents[1].summary = summary({ role: 'worker' })
   quiet.rows[3].agents[0].state = 'working'; quiet.rows[3].agents[0].summary = summary()
-  assert.match(render(quiet, emptyUi()).main, /<span class="umb-sum" data-fold="umbrella:p-triage">3 builds<\/span>/)
+  assert.match(render(quiet, emptyUi()).main, /<span class="umb-sum">3 builds<\/span>/)
   const one = breitner()
   one.rows[2].agents[1].state = 'working'; one.rows[2].agents[1].summary = summary({ role: 'worker' })
   assert.match(render(one, emptyUi()).main, /3 builds · 1 needs you/)
   const single = breitner()
   single.rows = single.rows.slice(0, 2)
-  assert.match(render(single, emptyUi()).main, /<span class="umb-sum" data-fold="umbrella:p-triage">1 build<\/span>/)
+  assert.match(render(single, emptyUi()).main, /<span class="umb-sum">1 build<\/span>/)
+})
+
+/** The umbrella's row markup: from its opening tag to the next row. */
+const umbrellaRow = (main: string) => /<div class="item[^"]*\bumbrella\b[^"]*"[^>]*>[\s\S]*?<\/div>/.exec(main)![0]
+
+test('the whole umbrella row focuses its lead; only the chevron folds, and the summary is plain text', () => {
+  const { main } = render(breitner(), emptyUi())
+  const html = umbrellaRow(main)
+  const tag = /^<div[^>]*>/.exec(html)![0]
+  // The row element carries the open attrs a lead's button row would, and is keyboard-reachable.
+  assert.match(tag, /data-open="folder:bounti"/)
+  assert.match(tag, /data-terminal="term-p-triage"/)
+  assert.match(tag, /role="button" tabindex="0"/)
+  assert.ok(!/data-fold/.test(tag))
+  // The name span carries no click attrs of its own; the summary is plain text.
+  assert.match(html, /<span class="t"><span class="umb-name">/)
+  assert.match(html, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
+  assert.ok(!/data-/.test(/<span class="umb-sum[^>]*>/.exec(html)![0]))
+  // The only data-fold of this umbrella is its chevron button.
+  const folds = main.match(/data-fold="umbrella:p-triage"/g) ?? []
+  assert.equal(folds.length, 1)
+  assert.match(html, /<button class="umb-fold" data-fold="umbrella:p-triage"/)
+  assert.ok(!/data-fold/.test(html.replace(/<button class="umb-fold"[\s\S]*?<\/button>/, '')))
+  // Same attrs as the same lead's ordinary button row (the umbrella's builds have none, so compare against a lone lead).
+  const lone = breitner()
+  lone.rows = lone.rows.slice(0, 1)
+  const plain = /<button class="item[^"]*"([^>]*)>/.exec(render(lone, emptyUi()).main)![1]
+  assert.match(plain, /data-open="folder:bounti"/)
+  assert.match(plain, /data-terminal="term-p-triage"/)
+})
+
+test('an umbrella row that is also removable keeps its remove button, and the row still opens', () => {
+  const triage = agent('p-triage', 'Breitner print feedback triage', 'done', { dispatch: 'settled' })
+  const s = breitner({ triage, triageRow: { folderOf: undefined, main: false, branch: 'triage', id: 'triage-wt' } })
+  // Every build and worker under it finished, so nothing holds the umbrella's worktree.
+  for (const r of s.rows.slice(1)) r.agents.forEach((a) => { a.state = 'done'; a.dispatch = 'settled'; a.summary = summary({ role: a.leadPane ? 'worker' : 'lead' }) })
+  const html = umbrellaRow(render(s, emptyUi()).main)
+  const remove = /<button class="act" data-remove="triage-wt" data-target="agent:p-triage">remove<\/button>/.exec(html)
+  assert.ok(remove, 'the row offers remove')
+  // The row opens its lead; the remove button carries no open or fold attrs, so its click (handled first) cannot also focus.
+  assert.match(/^<div[^>]*>/.exec(html)![0], /data-open="triage-wt"/)
+  assert.ok(!/data-open|data-fold/.test(remove[0]))
+  assert.equal(html.match(/data-fold=/g)?.length, 1, 'only the chevron folds')
 })
 
 test('a build asking and its worker asking count once', () => {
@@ -136,8 +179,8 @@ test('folded, the builds and their workers go and the summary stays; the fold is
   assert.equal(umbrellaKey('p-triage'), 'umbrella:p-triage')
   const { main } = render(breitner(), ui)
   assert.deepEqual(rows(main), [['p-triage', 0]], 'only the umbrella row is left')
-  assert.match(main, /<span class="umb-sum needs" data-fold="umbrella:p-triage">3 builds · 2 need you<\/span>/)
-  assert.match(main, /data-fold="umbrella:p-triage" aria-expanded="false" aria-label="Unfold the builds under Breitner print feedback triage"/)
+  assert.match(main, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
+  assert.match(main, /<button class="umb-fold" data-fold="umbrella:p-triage" aria-expanded="false" aria-label="Unfold the builds under Breitner print feedback triage"/)
   // The coordinator's own fold is untouched by it.
   assert.match(main, /data-fold="acme" aria-expanded="true"/)
 })

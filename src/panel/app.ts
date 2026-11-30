@@ -316,7 +316,8 @@ document.addEventListener('click', (event) => {
   const el = (event.target as Element).closest<HTMLElement>('[data-open],[data-resume],[data-restore],[data-reattach-lost],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
   // An aria-disabled row (an Asleep one with no saved conversation id) keeps its tooltip and menu, and does nothing on click.
   // An automation's Open last run without a known place is aria-disabled too, but its click says why (below).
-  if (!el || (el.closest('[aria-disabled="true"]') && !('autoLast' in el.dataset))) return
+  // An umbrella row's chevron sits inside the row, so the row's aria-disabled (asleep, nothing to resume) does not hold it back.
+  if (!el || (el.closest('[aria-disabled="true"]') && !('autoLast' in el.dataset) && !('fold' in el.dataset))) return
   const d = el.dataset
   // Automations: a row opens its card, the fold lines open and close, the card's buttons act, Open (last) run opens its workspace.
   if (d.auto) { ui.automationOpen = ui.automationOpen === d.auto ? null : d.auto; draw(); return }
@@ -508,6 +509,15 @@ document.addEventListener('keydown', (e) => {
   if (n === null) return
   e.preventDefault()
   openNth(n)
+})
+
+// An umbrella lead's row is a div with role=button: Enter and Space on the row itself act as a click on it.
+// The chevron and the remove button inside it are real buttons and keep their own keys.
+document.addEventListener('keydown', (e) => {
+  const t = e.target as Element
+  if ((e.key !== 'Enter' && e.key !== ' ') || e.repeat || !t.matches?.('.item.umbrella[role="button"]')) return
+  e.preventDefault()
+  ;(t as HTMLElement).click()
 })
 
 // ---------- tooltips (cockpit gauges, character status, row errors) ----------
