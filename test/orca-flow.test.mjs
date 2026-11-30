@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { botDirectory, briefOf, decide, digest, formatBots, formatCapacity, formatQueue, normalizePriority, roleOf, runsToResume } from '../skills/orca-flow/scripts/orca-flow.mjs'
+import { botDirectory, briefOf, decide, digest, dirOfHandle, formatBots, formatCapacity, formatQueue, lostWorkers, normalizePriority, roleOf, runsToResume } from '../skills/orca-flow/scripts/orca-flow.mjs'
 
 test('priority accepts levels and words, refuses anything else', () => {
   assert.equal(normalizePriority('now'), 'P0')
@@ -129,6 +129,28 @@ test('resume takes back only runs whose closed terminal ran in this folder and s
     dirOf: (h) => dirs[h], activeWorkers: (id) => (id === 'done' ? 0 : 1)
   })
   assert.deepEqual(out.map((r) => r.id), ['mine'])
+})
+
+test('resume after a restart: a stale coordinator handle is found by the session that ran it, and its lost leads count', () => {
+  // This morning: run_535f116edd5c was bound to term_f25c19ed, which Orca no longer knows after the restart.
+  const coordinators = [
+    { key: 'acme', dir: '/c/acme', sessions: { members: [{ terminals: ['term_f25c19ed', 'term_1ac75815'] }] } },
+    { key: 'orca-flow', dir: '/c/orca-flow', sessions: { members: [{ terminals: ['term_1806655a'] }] } }
+  ]
+  assert.equal(dirOfHandle('term_f25c19ed', { shown: null, coordinators }), '/c/acme')
+  assert.equal(dirOfHandle('term_f25c19ed', { shown: { worktreePath: '/c/other' }, coordinators }), '/c/other', "Orca's own record wins while it has one")
+  assert.equal(dirOfHandle('term_unknown', { shown: null, coordinators }), null)
+  const workers = [
+    { dispatchId: 'lead', state: 'abandoned', terminalState: 'retained', terminal: 't1' },
+    { dispatchId: 'old', state: 'abandoned', terminalState: 'released', terminal: 't2' },
+    { dispatchId: 'live', state: 'ready', terminalState: 'active', terminal: 't3' }
+  ]
+  assert.deepEqual(lostWorkers(workers).map((w) => w.dispatchId), ['lead'])
+  const out = runsToResume({
+    runs: [{ id: 'run_535f116edd5c', coordinator_handle: 'term_f25c19ed' }], me: 'term_new', here: '/c/acme', live: new Set(['term_new']),
+    dirOf: (h) => dirOfHandle(h, { shown: null, coordinators }), activeWorkers: () => lostWorkers(workers).length
+  })
+  assert.deepEqual(out.map((r) => r.id), ['run_535f116edd5c'], 'its lost leads keep the run resumable')
 })
 
 test('resume preserves an existing binding and refuses an unreadable binding before searching for another run', () => {

@@ -252,6 +252,19 @@ its question tool); an idle bot, waiting for its next message, never does. Bot w
 show as ordinary rows. Agents find a project's bots with `orca-flow bots --repo <repo>` and hand
 them work by mail.
 
+**Leads lost in a restart.** When Orca or the Mac restarts, every agent exits, and Orca gives up on
+the leads it dispatched: their tabs close and their dispatches are marked abandoned. Their
+conversations are kept. Orca Flow shows each such lead asleep under its coordinator ("Asleep ·
+Restore"); a click brings it back on its own conversation, in its run, with its mail to the
+coordinator working (it gets a new task and dispatch ID; its old task is marked as continued). A
+coordinator with two or more lost leads also shows **Restore all**. Nothing starts until you click,
+and a Restore first checks that every lead it starts fits in memory; when they do not, it says so and
+starts none. A lead whose coordinator is asleep opens that coordinator first (click again to restore);
+one whose coordinator no longer holds its run asks you to run `orca-flow resume` in that coordinator.
+If Orca cannot reopen the conversation it starts a fresh lead with a summary of the earlier work, and
+the row says so. Leads abandoned more than 3 days ago are not offered. Which coordinator and run
+each lead belongs to is recorded while it is live, in `~/.orca-flow/leads.json`.
+
 **PR number.** An open PR's number is colored by its CI checks: red when they failed, yellow while
 they run, green when they passed. A merged PR is purple; closed and draft PRs are grey.
 
@@ -277,7 +290,7 @@ Agents use the skill's script for what the panel knows:
 orca-flow queue              # what is waiting on you, ranked
 orca-flow capacity [--repo]  # does another agent or a new worktree fit in memory?
 orca-flow set / get          # a worktree's card: priority, goal, what it unblocks
-orca-flow resume             # a woken coordinator takes back the runs it was coordinating
+orca-flow resume             # a woken coordinator takes back the runs it was coordinating (also after a restart)
 orca-flow sweep              # read-only: finished worktrees, interrupted leads, unclear cases
 orca-flow bots [--repo]      # a project's Orca bots, with the command that hands each one work
 orca-flow role lead|clear    # record (or clear) that you made this Claude session a lead
@@ -500,6 +513,7 @@ before publication; an old session's card is not shown as a new Codex conversati
 - `~/.orca-flow/cards/`: a card per worktree (priority, goal), written by coordinators.
 - `~/.orca-flow/config.json`: your settings, if you change any (see [Settings](#settings)).
 - `~/.orca-flow/format-misses.jsonl`: one line per message that missed the message frame.
+- `~/.orca-flow/leads.json`: each live lead's coordinator, run, task and title, kept 30 days, so a lead Orca closes in a restart can be placed and restored.
 - `~/.orca-flow/goals/`: one JSON file per goal (`<id>.json`), written by you in the panel and by agents with `orca-flow goal`.
 - `~/.orca-flow/sweep/<coordinator>.json`: when a cleanup batch was offered, and the worktrees you kept (at which HEAD).
 - `~/orca/coordinators/<name>/`: one folder per coordinator, with its `coordinator.json`.
