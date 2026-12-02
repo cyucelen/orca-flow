@@ -48,8 +48,11 @@ below.
 
 1. **Needs its own branch or PR?** It is a separate workstream, not yours. Ask your coordinator at
    once with `orca orchestration ask` for a new worktree and lead, tell the user in one line, and
-   end your turn. Never queue it behind your own work or switch branches in this worktree. The new
-   lead is linked under you as your build (see Umbrella and builds).
+   end your turn. Say in the ask whether the user approved the work (a clear request, or their yes
+   on its plan): then the coordinator creates it without asking them again, when capacity allows.
+   A suggestion still under discussion (above) gets no worktree yet. Never queue it behind your own
+   work or switch branches in this worktree. The new lead is linked under you as your build (see
+   Umbrella and builds).
 2. **Plan not in the user's own words? Agree on it first.** A new workstream or a new fix whose
    plan comes from a reported bug, a ticket, a goal with no change named, or someone else (the
    coordinator, a planning lead, your dispatch spec) starts with questions to the user, one per

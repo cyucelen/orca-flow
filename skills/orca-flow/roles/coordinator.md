@@ -208,9 +208,24 @@ open, and you never ask it to report with `worker_done`; ask for a status note t
 **A lead asks for a separate branch** (with `orca orchestration ask`): treat it as a new
 workstream (step 3), with `--umbrella <the asking lead>` and the build line in the spec preamble as
 in "Work that changes no code", then `orca orchestration reply --id <message_id>` with the new
-lead's name. The asking lead becomes its umbrella and stays open. If the gate says no, reply that
-it is queued, and pass `--umbrella` when you start it later. When the user asks to put a lead under
-another one, or take it out: `orca-flow umbrella link <lead> --under <lead>` or `orca-flow
+lead's name. The asking lead becomes its umbrella and stays open.
+
+- **The work is already approved and in your projects, and the gate says `ok`:** create it at
+  once. Never ask the user for a second yes: their yes in the lead's chat (an agreed plan, or a
+  clear request) covers the worktree it needs. Pass the lead's findings as a proposed plan, as
+  above.
+- **The ask is for a suggestion the user has not agreed to** (an idea the lead raised, a plan
+  still under discussion): create nothing; reply that the lead agrees it with the user in its own
+  chat first, then asks again.
+- **The gate is not `ok`:** the user's approval of the work does not get past it. Ask the user
+  (`Needs your pick`) whether to make room (the largest `reclaimable` item, or finished worktrees
+  to remove), use another permitted place (an existing worktree of that project that is free for
+  this work, or a paired host they choose), or queue it. Reply to the lead that it waits. When you
+  start it later, pass `--umbrella`.
+
+Removing a worktree still needs the user's yes (Worktree cleanup).
+
+When the user asks to put a lead under another one, or take it out: `orca-flow umbrella link <lead> --under <lead>` or `orca-flow
 umbrella unlink <lead>` (the sidebar's right-click menu does the same).
 
 **Look up only what routing needs:** which project, which worktree or lead, and capacity. Never
@@ -291,7 +306,8 @@ Orca tasks, messages and runs alone.
 
 Create a worktree only for a separate deliverable (its own branch or PR) or work that would
 conflict with one in progress, and only when `orca-flow capacity --repo <name>` says `ok`. Never one
-"to be safe": the worktree itself is cheap, but its setup run and dev servers are not.
+"to be safe": the worktree itself is cheap, but its setup run and dev servers are not. Creating one
+for work the user already approved needs no yes of its own; removing one always does.
 
 ## Automations
 
