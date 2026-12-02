@@ -115,6 +115,10 @@ test('new and existing coordinator folders bootstrap both providers without chan
     assert.equal(readlinkSync(join(old, 'AGENTS.md')), '/missing/user-instructions')
     assert.match(coordinatorPrompt('/new/skill'), /Your role: coordinator/)
     assert.match(coordinatorPrompt('/new/skill'), /coordinator.json/)
+    // A lead's worktree for already-approved work needs no second yes; the gate and removal still hold.
+    assert.match(coordinatorPrompt('/new/skill'), /already approved.*says ok, create it without asking the user again/)
+    assert.match(coordinatorPrompt('/new/skill'), /not ok needs the user's pick of making room, another permitted place or queuing/)
+    assert.match(coordinatorPrompt('/new/skill'), /removing a worktree always needs their yes/)
   } finally { rmSync(root, { recursive: true }) }
 })
 
