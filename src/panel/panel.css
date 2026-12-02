@@ -390,12 +390,12 @@ html.light .mbadge { background: color-mix(in srgb, var(--ink) 8%, transparent);
 .coord-fold svg { width: 10px; height: 10px; transform: rotate(90deg); transition: transform .15s; }
 .coord-fold[aria-expanded="false"] svg { transform: none; }
 .coord-fold:hover { color: var(--ink); }
-/* An umbrella lead's row: the whole row opens the lead (like a lead's button row); its name over the summary of its
-   builds (plain text, kept while they are folded); and the chevron, the only thing that folds them. */
+/* An umbrella lead's row: the whole row opens the lead (like a lead's button row); its name, over "N need you" while
+   a folded or open build waits on the user (plain text, kept while they are folded; no second line otherwise); and the chevron, the only thing that folds them. */
 .item.umbrella { cursor: pointer; }
 .item.umbrella[aria-disabled="true"] { cursor: default; }
 .item.umbrella:focus-visible { outline: 1px solid color-mix(in srgb, var(--ink) 35%, transparent); outline-offset: -1px; }
-.item.umbrella > .t { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.item.umbrella > .t:has(> .umb-sum) { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
 .umb-name { overflow: hidden; text-overflow: ellipsis; }
 .umb-sum { overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
 .umb-sum.needs { color: var(--ask); }

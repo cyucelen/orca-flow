@@ -103,25 +103,29 @@ test('a lead linked under one of its own workers does not loop the tree', () => 
   assert.equal(rows(main).length, 6)
 })
 
-test('the umbrella row sums up its builds and how many wait on you, builds and their workers alike', () => {
+/** The umbrella's row markup: from its opening tag to the next row. */
+const umbrellaRow = (main: string) => /<div class="item[^"]*\bumbrella\b[^"]*"[^>]*>[\s\S]*?<\/div>/.exec(main)![0]
+
+test('the umbrella row says how many builds wait on you (builds and their workers alike), and never counts the builds', () => {
   const { main } = render(northwind(), emptyUi())
-  // ACME-4286's worker asks, ACME-4225 asks itself, ACME-4354 only works: 3 builds, 2 need you.
-  assert.match(main, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
+  // ACME-4286's worker asks, ACME-4225 asks itself, ACME-4354 only works: 2 need you.
+  assert.match(main, /<span class="umb-sum needs">2 need you<\/span>/)
+  assert.ok(!/builds?\b/i.test(umbrellaRow(main).replace(/aria-label="[^"]*"/, '')), 'no build count on the row')
   assert.match(main, /class="umb-fold" data-fold="umbrella:p-triage" aria-expanded="true"/, 'expanded by default')
   const quiet = northwind()
   quiet.rows[2].agents[1].state = 'working'; quiet.rows[2].agents[1].summary = summary({ role: 'worker' })
   quiet.rows[3].agents[0].state = 'working'; quiet.rows[3].agents[0].summary = summary()
-  assert.match(render(quiet, emptyUi()).main, /<span class="umb-sum">3 builds<\/span>/)
+  const quietRow = umbrellaRow(render(quiet, emptyUi()).main)
+  assert.ok(!/umb-sum/.test(quietRow), 'no summary span when nothing needs you')
+  assert.ok(!/\bbuilds?\b/i.test(quietRow.replace(/aria-label="[^"]*"/, '')), 'nor a build count')
+  assert.match(quietRow, /<span class="t"><span class="umb-name">Northwind print feedback triage<\/span><\/span>/)
   const one = northwind()
   one.rows[2].agents[1].state = 'working'; one.rows[2].agents[1].summary = summary({ role: 'worker' })
-  assert.match(render(one, emptyUi()).main, /3 builds · 1 needs you/)
+  assert.match(render(one, emptyUi()).main, /<span class="umb-sum needs">1 needs you<\/span>/)
   const single = northwind()
   single.rows = single.rows.slice(0, 2)
-  assert.match(render(single, emptyUi()).main, /<span class="umb-sum">1 build<\/span>/)
+  assert.ok(!/umb-sum|\b1 build\b/.test(render(single, emptyUi()).main), 'one quiet build shows nothing under the name')
 })
-
-/** The umbrella's row markup: from its opening tag to the next row. */
-const umbrellaRow = (main: string) => /<div class="item[^"]*\bumbrella\b[^"]*"[^>]*>[\s\S]*?<\/div>/.exec(main)![0]
 
 test('the whole umbrella row focuses its lead; only the chevron folds, and the summary is plain text', () => {
   const { main } = render(northwind(), emptyUi())
@@ -134,7 +138,7 @@ test('the whole umbrella row focuses its lead; only the chevron folds, and the s
   assert.ok(!/data-fold/.test(tag))
   // The name span carries no click attrs of its own; the summary is plain text.
   assert.match(html, /<span class="t"><span class="umb-name">/)
-  assert.match(html, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
+  assert.match(html, /<span class="umb-sum needs">2 need you<\/span>/)
   assert.ok(!/data-/.test(/<span class="umb-sum[^>]*>/.exec(html)![0]))
   // The only data-fold of this umbrella is its chevron button.
   const folds = main.match(/data-fold="umbrella:p-triage"/g) ?? []
@@ -167,10 +171,10 @@ test('a build asking and its worker asking count once', () => {
   const s = northwind()
   s.rows[1].agents[0].state = 'waiting'; s.rows[1].agents[0].summary = ask('Merge now?')
   s.rows[1].agents[1].state = 'waiting'; s.rows[1].agents[1].summary = ASK
-  assert.match(render(s, emptyUi()).main, /3 builds · 3 need you/)
+  assert.match(render(s, emptyUi()).main, /<span class="umb-sum needs">3 need you<\/span>/)
   s.rows[2].agents.forEach((a) => { a.state = 'working'; a.summary = summary({ role: 'worker' }) })
   s.rows[3].agents.forEach((a) => { a.state = 'working'; a.summary = summary() })
-  assert.match(render(s, emptyUi()).main, /3 builds · 1 needs you/)
+  assert.match(render(s, emptyUi()).main, /<span class="umb-sum needs">1 needs you<\/span>/)
 })
 
 test('folded, the builds and their workers go and the summary stays; the fold is the existing folded set', () => {
@@ -179,7 +183,7 @@ test('folded, the builds and their workers go and the summary stays; the fold is
   assert.equal(umbrellaKey('p-triage'), 'umbrella:p-triage')
   const { main } = render(northwind(), ui)
   assert.deepEqual(rows(main), [['p-triage', 0]], 'only the umbrella row is left')
-  assert.match(main, /<span class="umb-sum needs">3 builds · 2 need you<\/span>/)
+  assert.match(main, /<span class="umb-sum needs">2 need you<\/span>/)
   assert.match(main, /<button class="umb-fold" data-fold="umbrella:p-triage" aria-expanded="false" aria-label="Unfold the builds under Northwind print feedback triage"/)
   // The coordinator's own fold is untouched by it.
   assert.match(main, /data-fold="acme" aria-expanded="true"/)

@@ -1748,8 +1748,8 @@ function rollups(lines: TreeLine[]): Map<Placed, Rollup> {
   return out
 }
 
-/** "3 builds · 1 needs you": the umbrella row's summary, which stays on it while its builds are folded. */
-const rollupText = ({ builds, needs }: Rollup) => `${builds} ${builds === 1 ? 'build' : 'builds'}${needs ? ` · ${needs} ${needs === 1 ? 'needs' : 'need'} you` : ''}`
+/** "1 needs you" / "2 need you": the umbrella row's summary, which stays on it while its builds are folded. Empty when nothing waits on the user (the build count is not shown). */
+const rollupText = ({ needs }: Rollup) => needs ? `${needs} ${needs === 1 ? 'needs' : 'need'} you` : ''
 
 /** The lines a block shows: those under a folded umbrella (its builds, and every worker below) are left out. */
 function shownLines(lines: TreeLine[], folded: ReadonlySet<string>): TreeLine[] {
@@ -1796,8 +1796,8 @@ export function umbrellaMenuPlan(snap: Pick<Snapshot, 'rows'>, pane: string): { 
   return { current: current ? choose(current) : null, choices }
 }
 
-/** The umbrella row's summary, under its name: plain text that stays when the builds are folded (a click on it is a click on the row). */
-const umbrellaSum = (r: Rollup) => `<span class="umb-sum${r.needs ? ' needs' : ''}">${esc(rollupText(r))}</span>`
+/** The umbrella row's summary, under its name: plain text that stays when the builds are folded (a click on it is a click on the row). None when nothing waits on the user, so the row is one line like any lead's. */
+const umbrellaSum = (r: Rollup) => r.needs ? `<span class="umb-sum needs">${esc(rollupText(r))}</span>` : ''
 
 /** The chevron that folds the builds under an umbrella row. */
 function umbrellaFold(p: Placed, folded: boolean): string {
