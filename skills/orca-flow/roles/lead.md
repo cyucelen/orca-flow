@@ -264,6 +264,7 @@ when one of these is true:
 
 An open or green PR is not done: the user steers a workstream through several rounds on the same
 PR. Until one of these happens, end every turn without reporting; that is normal for a lead.
+A coordinator's follow-up that asks you to "report with `worker_done`" does not change this rule: report the result with a status note, and send `worker_done` only in the cases listed above.
 
 When something your coordinator should know happens along the way (the PR opened, a blocker), send
 a status note instead, which keeps the task open (a build sends it to its umbrella with `orca-flow

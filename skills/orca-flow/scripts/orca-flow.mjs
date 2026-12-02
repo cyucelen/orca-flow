@@ -67,6 +67,7 @@
 //                                             memory has no room or cannot be read
 //                                             --umbrella: the lead that asked for this lead's worktree;
 //                                             the new lead is linked under it once the start is confirmed
+//                                             --keep-open is on by default for --role lead (added once)
 //   orca-flow umbrella link <lead> --under <lead> | unlink <lead> | show [<lead>] [--json]
 //       | notify --subject "<text>" --body "<text>"
 //                                             Leads linked under another lead (its umbrella). A lead is

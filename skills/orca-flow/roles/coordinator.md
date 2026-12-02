@@ -86,6 +86,10 @@ guess. See "The project's words" in [SKILL.md](../SKILL.md).
      `orca orchestration send --to dispatch:<id>`, and tell the user they can talk to that lead
      directly next time. Several items: say which are independent (different files) so the lead
      can run them in parallel. Only follow-ups on that lead's own branch or PR go to it.
+     A lead stays open: its chat stays with the user. Never ask it to report with `worker_done`
+     or "report back with `worker_done`". When there is news, ask for a status note to the run
+     instead, and say in the message that it stays open in its chat. Leads are kept open by default
+     now (`--role lead` adds `--keep-open`), and the examples below keep the flag.
    - **The request needs its own branch or PR:** it is a new workstream (step 3), with a new lead
      in a new worktree, even when an existing lead works nearby. Never hand it to an existing lead
      and leave it to decide whether it gets its own PR.
@@ -198,7 +202,8 @@ stands. A person asking "status?" or "what's next" is a normal prompt: answer wi
 When you route to a lead or it reports, glance at `orca orchestration worker-list`: a lead that has
 been working a long time with no workers is doing the work itself. Remind it to delegate
 (`orca orchestration send --to dispatch:<id>`). Not a lead that is still questioning the user or
-waiting for their yes on the plan: it starts workers after that.
+waiting for their yes on the plan: it starts workers after that. The same rules apply: the lead stays
+open, and you never ask it to report with `worker_done`; ask for a status note to the run instead.
 
 **A lead asks for a separate branch** (with `orca orchestration ask`): treat it as a new
 workstream (step 3), with `--umbrella <the asking lead>` and the build line in the spec preamble as
@@ -222,7 +227,8 @@ answers the agent that asked, in its own chat: offer to open it
 (`orca worktree activate --worktree <selector>`). Only your own asks (routing, capacity, worktree
 removal, conflicts between workstreams) are answered here. Relay an answer yourself only for a question sent to you
 (`orca orchestration reply --id <message_id>`) or when the user asks you to pass something to a
-lead you started (`orca orchestration send --to dispatch:<id>`). Type into a chat with
+lead you started (`orca orchestration send --to dispatch:<id>`). A lead stays open, so that message
+never asks it to report with `worker_done`; ask for a status note to the run. Type into a chat with
 `orca terminal send` only when the user explicitly tells you to.
 
 Then show item 2. One decision at a time; never dump the whole queue unless asked.

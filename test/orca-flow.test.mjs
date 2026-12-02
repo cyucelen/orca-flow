@@ -373,7 +373,9 @@ test('end to end: `orca-flow dispatch --on caca --dry-run` and `orca-flow hosts`
     assert.equal(lines[0], 'Would start on Claude (default model) on caca — provider default model (none set for leads)')
     assert.equal(lines[1], "capacity: ok (caca's verdict: 6 GB free there after a 2 GB margin, 8 of 16 GB available; this machine's memory is not part of it)")
     assert.match(lines[2], /^caca: Orca 1\.4\.232\. The model is not verified there/)
-    assert.equal(lines[3], `${join(dir, 'orca')} orchestration worker-start --on env-caca --worktree new-top-level --spec x --repo name:mono --agent claude --json`)
+    // A lead is kept open by default; caca's Orca does not list keep-open, so the dry run says so.
+    assert.equal(lines[3], "note: caca's Orca does not list orchestration.worker-keep-open.v1, so --keep-open may not hold there.")
+    assert.equal(lines[4], `${join(dir, 'orca')} orchestration worker-start --on env-caca --worktree new-top-level --spec x --repo name:mono --keep-open --agent claude --json`)
 
     const hosts = run('hosts')
     assert.equal(hosts.status, 0, hosts.stderr)

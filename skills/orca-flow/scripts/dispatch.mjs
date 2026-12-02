@@ -676,7 +676,12 @@ export async function dispatchCommand(args, deps) {
 
   const base = ['orchestration', 'worker-start', ...(host ? ['--on', host.environmentId] : [])]
   for (const k of PASSTHROUGH) if (k !== 'retry-request' && !(k === 'retry-of' && dropRetryOf) && flags[k] !== undefined && flags[k] !== true) base.push(`--${k}`, String(flags[k]))
-  for (const k of BOOLEAN_PASSTHROUGH) if (flags[k]) base.push(`--${k}`)
+  // A lead stays open by default: its chat is the one the user keeps using. Once, even if the caller also passed it.
+  const keepOpenByRole = req.role === 'lead' && !flags['keep-open']
+  for (const k of BOOLEAN_PASSTHROUGH) if (flags[k] || (k === 'keep-open' && keepOpenByRole)) base.push(`--${k}`)
+  // A lead's unknown-outcome start recorded before leads stayed open by default has no --keep-open in its key:
+  // the same command still finds it, so it is asked about or replayed and never started a second time.
+  const legacyBase = keepOpenByRole ? base.filter((a) => a !== '--keep-open') : null
   let input
   const stdin = () => (input ??= flags['spec-file'] === '-' ? deps.readStdin() : undefined)
 
@@ -685,7 +690,7 @@ export async function dispatchCommand(args, deps) {
   const before = Object.keys(pending).length
   const notes = [...gateNotes, ...expirePending(pending, deps.now())]
   const given = typeof flags['retry-request'] === 'string' ? flags['retry-request'] : null
-  const pendingKeyOf = given && pending[given] ? given : given ? null : Object.keys(pending).find((id) => JSON.stringify(pending[id].base) === JSON.stringify(base) && (pending[id].input ?? null) === (stdin() ?? null))
+  const pendingKeyOf = given && pending[given] ? given : given ? null : Object.keys(pending).find((id) => [base, legacyBase].some((b) => b && JSON.stringify(pending[id].base) === JSON.stringify(b)) && (pending[id].input ?? null) === (stdin() ?? null))
   const save = () => {
     if (!dryRun && Object.keys(pending).length !== before) writePending(deps.dir, pending)
   }
@@ -1011,7 +1016,7 @@ function hostRefusal(cap, host, { newWorktree, taskId, title }) {
 function hostNotes(target, flags) {
   const name = target.host.name
   const lines = [`${name}: Orca ${target.version ?? '(version unknown)'}. The model is not verified there (Orca lists no models for another host), and the agent runs on ${name}'s own account.`]
-  if (flags['keep-open'] && target.lacks.includes('orchestration.worker-keep-open.v1')) lines.push(`note: ${name}'s Orca does not list orchestration.worker-keep-open.v1, so --keep-open may not hold there.`)
+  if ((flags['keep-open'] || flags.role === 'lead') && target.lacks.includes('orchestration.worker-keep-open.v1')) lines.push(`note: ${name}'s Orca does not list orchestration.worker-keep-open.v1, so --keep-open may not hold there.`)
   return lines
 }
 

@@ -580,7 +580,8 @@ test('--on starts exactly one worker on that host with the routed agent, model a
   assert.equal(await dispatchCommand(onCaca(), deps), 0)
   const all = starts(deps)
   assert.equal(all.length, 1)
-  assert.deepEqual(all[0].args, ['orchestration', 'worker-start', '--on', 'env-caca', '--worktree', 'new-top-level', '--spec', 'do it', '--repo', 'name:mono', '--agent', 'claude'])
+  // A lead: kept open by default, on another host too.
+  assert.deepEqual(all[0].args, ['orchestration', 'worker-start', '--on', 'env-caca', '--worktree', 'new-top-level', '--spec', 'do it', '--repo', 'name:mono', '--keep-open', '--agent', 'claude'])
   assert.deepEqual(deps.capacityCalls, [], "this machine's capacity gate does not run for a start elsewhere")
   // Every host read is by environment id, read-only, and this machine's memory is never read.
   assert.ok(hostReads(deps).every((c) => c.args[c.args.indexOf('--environment') + 1] === 'env-caca'))
@@ -726,7 +727,8 @@ test('--dry-run with --on runs the host checks and prints the exact command and 
     'Would start on Claude (default model) on caca — provider default model (none set for leads)',
     "capacity: ok (caca's verdict: 10 GB free there after a 2 GB margin, 12 of 16 GB available; this machine's memory is not part of it)",
     'caca: Orca 1.4.232. The model is not verified there (Orca lists no models for another host), and the agent runs on caca\'s own account.',
-    "orca orchestration worker-start --on env-caca --worktree new-top-level --spec 'do it' --repo name:mono --agent claude --json"
+    "note: caca's Orca does not list orchestration.worker-keep-open.v1, so --keep-open may not hold there.",
+    "orca orchestration worker-start --on env-caca --worktree new-top-level --spec 'do it' --repo name:mono --keep-open --agent claude --json"
   ])
   const json = fakeDeps({ orca: pairedOrca() })
   await dispatchCommand(onCaca({ 'dry-run': true, json: true }), json)
@@ -801,4 +803,37 @@ test('dispatch --task of a lead the sidebar restored elsewhere refuses, naming w
   assert.equal(starts(deps).length, 0)
   assert.equal(await dispatchCommand(argsOf({ role: 'lead', task: 'task_1', worktree: 'current', restart: true }, 'dispatch'), deps), 0)
   assert.equal(starts(deps).length, 1)
+})
+
+test('--role lead adds --keep-open once, with or without the flag; a worker never gets it unless asked', async () => {
+  const leadNoFlag = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'x', spec: 's' }, 'dispatch'), leadNoFlag)
+  assert.equal(starts(leadNoFlag)[0].args.filter((a) => a === '--keep-open').length, 1, 'a lead without the flag gets it once')
+
+  const leadFlag = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'x', 'keep-open': true, spec: 's' }, 'dispatch'), leadFlag)
+  assert.equal(starts(leadFlag)[0].args.filter((a) => a === '--keep-open').length, 1, 'a lead with the flag gets it once')
+
+  const worker = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'worker', kind: 'simple', worktree: 'current', spec: 'do it' }, 'dispatch'), worker)
+  assert.equal(starts(worker)[0].args.includes('--keep-open'), false, 'a worker without the flag does not get it')
+
+  const dry = fakeDeps()
+  await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', repo: 'id:r1', name: 'x', spec: 's', 'dry-run': true }, 'dispatch'), dry)
+  assert.equal(starts(dry).length, 0, 'dry run starts nothing')
+  assert.match(dry.output[0], /--keep-open/, 'dry run shows the flag on a lead')
+})
+
+test("a lead's unknown-outcome start recorded before leads stayed open by default is still found: never a second start", async () => {
+  const deps = fakeDeps()
+  // Saved by an earlier version: the same command, without --keep-open in its key.
+  const base = ['orchestration', 'worker-start', '--worktree', 'new-top-level', '--spec', 's', '--repo', 'id:r1', '--name', 'x']
+  const argv = [...base, '--agent', 'claude', '--model', 'opus']
+  writeFileSync(join(deps.dir, 'pending-starts.json'), JSON.stringify({ [REQ]: { at: '2026-11-22T09:00:00.000Z', base, argv, input: null, role: 'lead', req: { role: 'lead' }, decision: { choice: { agent: 'claude', model: 'opus' }, source: 'role', reason: 'r' }, dispatchId: 'ctx_old_lead', taskId: 'task_old_lead' } }))
+  deps.dispatches.ctx_old_lead = 'dispatched'
+  // The flags in the order the saved base lists them, so only --keep-open differs.
+  assert.equal(await dispatchCommand(argsOf({ role: 'lead', worktree: 'new-top-level', spec: 's', repo: 'id:r1', name: 'x' }, 'dispatch'), deps), 0)
+  assert.equal(starts(deps).length, 0, 'it runs in Orca already: nothing new starts')
+  assert.match(deps.output.at(-1), /^Already started: .*dispatch ctx_old_lead/)
+  assert.deepEqual(pendingOf(deps), {})
 })

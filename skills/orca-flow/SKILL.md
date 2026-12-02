@@ -204,8 +204,8 @@ memory scan per command plus an estimate for each agent a start adds.
 **Worker lifecycle is Orca's job.** A finished worker closes on its own and frees its memory.
 `orca orchestration send --to dispatch:<id>` reaches it in any state: a closed one is reopened with
 its whole conversation, so follow-up work on the same area goes to the same worker instead of a new
-one. Never release or close workers yourself, and use `--keep-open` only for an agent whose chat
-the user will keep using (a lead).
+one. Never release or close workers yourself. Use `--keep-open` only for an agent whose chat the
+user will keep using (a lead): `orca-flow dispatch --role lead` sets it by itself.
 
 **Only coordinators create worktrees.** A worktree costs a setup run (install) and usually a dev
 server; that, not the checkout, is what slows the machine. Leads and workers work in `current`;
