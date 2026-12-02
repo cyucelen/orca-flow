@@ -4,7 +4,7 @@ import { assert, test } from 'orca/testing'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { continuedDispatches, findLostLeads, genericTitle, lostInRestart, lostScanSettled, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, provisionalLeads, readRecoveredLeads, readShown, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, writeShown, type FoundLead, type LeadLedger, type LeadRecord } from './lost-leads.ts'
+import { continuedDispatches, findLostLeads, leadsOfPath, worktreeGone, genericTitle, lostInRestart, lostScanSettled, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, provisionalLeads, readRecoveredLeads, readShown, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, writeShown, type FoundLead, type LeadLedger, type LeadRecord } from './lost-leads.ts'
 import { COORDINATORS, LIVE, NEWEST, NOW, OWNERS, RECOVERED, RETAINED, RUNS, SHOWN, TASKS } from './lost-leads-fixture.ts'
 import { emptyUi, lostMenuPlan, lostTip, render } from './view.ts'
 import { expectedRuns, lostLeadsOf, restartLeadsOf, shownNow, stillLost } from './worker.ts'
@@ -30,7 +30,9 @@ function fakeOrca(calls: string[][] = []) {
 /** A lost lead as the sidebar lists it (a bare one; `worktreeId` is its Orca worktree). */
 const lead = (id: string, coordinator: string, sender: string | null = 'term_c'): LostLead => ({ dispatchId: id, runId: 'run', taskId: 't', coordinator, title: id, agentType: 'claude', worktreeId: 'wt', path: null, repo: 'acme', lostAt: 1, sender })
 
-const found = () => findLostLeads(fakeOrca(), {}, recovered, NOW)
+/** The fixture's worktrees are this morning's, not on this disk: every path counts as there. */
+const ALL_THERE = () => true
+const found = () => findLostLeads(fakeOrca(), {}, recovered, NOW, undefined, ALL_THERE)
 
 test('this morning: the five leads Orca abandoned and nobody continued are found, with recognisable titles, and the one whose tab was closed', async () => {
   const leads = await found()
@@ -52,7 +54,7 @@ test('this morning: the five leads Orca abandoned and nobody continued are found
 
 test('detection reads the CLI only, and looks up follow-ups only in a lost lead’s workspace from a later Orca runtime', async () => {
   const calls: string[][] = []
-  await findLostLeads(fakeOrca(calls), {}, recovered, NOW)
+  await findLostLeads(fakeOrca(calls), {}, recovered, NOW, undefined, ALL_THERE)
   assert.ok(calls.every((c) => c[0] === 'orchestration'), 'only orchestration reads')
   const shown = calls.filter((c) => c[1] === 'worker-show').map((c) => c[3])
   // The six candidates, then only the rows started after the restart in their workspaces (not the 60 older ones there).
@@ -67,7 +69,7 @@ test('a lead abandoned for another reason, mid-task workers, and ones lost more 
   const worker = { ...RETAINED.run_535f116edd5c[0], resource: { ...RETAINED.run_535f116edd5c[0].resource, retainedReason: null } }
   assert.deepEqual(restartCandidates([worker], {}), [], 'not kept open and not a recorded lead: a worker')
   assert.equal(restartCandidates([worker], { [worker.dispatchId!]: {} as never }).length, 1, 'a lead the ledger recorded counts')
-  assert.equal((await findLostLeads(fakeOrca(), {}, recovered, NOW + 4 * 86_400_000)).length, 0)
+  assert.equal((await findLostLeads(fakeOrca(), {}, recovered, NOW + 4 * 86_400_000, undefined, ALL_THERE)).length, 0)
   const s = SHOWN.ctx_854b9659323f
   assert.ok(lostInRestart(s, NOW), 'DES-326 was lost in the restart')
   assert.ok(!lostInRestart({ ...s, worker: { ...s.worker, lastError: 'Terminal closed by operator request.' }, dispatch: { ...s.dispatch, lastFailure: null } }, NOW), 'only Orca’s restart recovery writes RESTART_ERROR')
@@ -77,7 +79,7 @@ test('a lead abandoned for another reason, mid-task workers, and ones lost more 
 test('a lead restored here, or continued down a chain of follow-ups, is not lost', async () => {
   assert.deepEqual([...continuedDispatches(new Map([['c', 'b'], ['b', 'a'], ['x', null]]))].sort(), ['a', 'b'])
   const ledger: LeadLedger = { ctx_854b9659323f: { ...({} as LeadLedger[string]), dispatchId: 'ctx_854b9659323f', runId: 'run_535f116edd5c', coordinator: 'acme', restoredAs: 'ctx_new' } as LeadLedger[string] }
-  assert.ok(!(await findLostLeads(fakeOrca(), ledger, recovered, NOW)).some((l) => l.dispatchId === 'ctx_854b9659323f'), 'restored here: not lost')
+  assert.ok(!(await findLostLeads(fakeOrca(), ledger, recovered, NOW, undefined, ALL_THERE)).some((l) => l.dispatchId === 'ctx_854b9659323f'), 'restored here: not lost')
 })
 
 test('placement: each lead shows under the coordinator that ran it, with or without the ledger and memory', async () => {
@@ -307,7 +309,7 @@ test('Dismiss is kept in the ledger: the lead leaves the snapshot, and no prunin
   const acme = (leads: LostLead[]) => leads.filter((l) => l.coordinator === gone.coordinator).length
   assert.equal(acme(after), acme(all) - 1, 'Restore all counts one fewer')
   // A fresh read of Orca (a worker restart) honours the ledger too.
-  assert.ok(!(await findLostLeads(fakeOrca(), ledger, recovered, NOW)).some((f) => f.dispatchId === gone.dispatchId))
+  assert.ok(!(await findLostLeads(fakeOrca(), ledger, recovered, NOW, undefined, ALL_THERE)).some((f) => f.dispatchId === gone.dispatchId))
   // Pruning: three days on the entry is still there (and still dismissed); a refresh with live leads keeps it.
   const kept = rememberLeads([], { paneOf: new Map(), runs: [], attemptOf: new Map() }, ledger, '2026-12-03')
   assert.equal(kept, null, 'nothing to prune within the window: the ledger is unchanged')
@@ -325,6 +327,51 @@ test('Dismiss is kept in the ledger: the lead leaves the snapshot, and no prunin
   assert.match(worker, /orca\.panels\.handle\('sidebar\.dismissLead'/)
   const removal = worker.slice(worker.indexOf("handle('sidebar.removeWorktree'"), worker.indexOf("handle('sidebar.removeWorktree'") + 900)
   assert.match(removal, /result\.removed[\s\S]*l\.worktreeId === workspaceId/)
+  assert.match(removal, /result\.removed[\s\S]*leadsOfPath\(readLeads\(\), row\?\.path\)/, 'and the live leads the ledger knows in that worktree')
+})
+
+test('a lead whose worktree is gone from disk is not offered; one whose path exists, or is unknown, still is', async () => {
+  const all = await found()
+  const withPath = all.filter((l) => l.path)
+  assert.ok(withPath.length >= 2, 'the fixture has leads with paths')
+  const goneLead = withPath[0]
+  const offered = await findLostLeads(fakeOrca(), {}, recovered, NOW, undefined, (path) => path !== goneLead.path)
+  assert.ok(!offered.some((l) => l.dispatchId === goneLead.dispatchId), 'path missing on disk: left out')
+  assert.equal(offered.length, all.length - all.filter((l) => l.path === goneLead.path).length, 'only the leads of that path go')
+  assert.ok(offered.some((l) => l.path && l.path !== goneLead.path), 'a path that exists is kept')
+  // An unknown path is offered as before, even when nothing exists on disk.
+  const nothing = await findLostLeads(fakeOrca(), {}, recovered, NOW, undefined, () => false)
+  assert.deepEqual(nothing.map((l) => l.dispatchId).sort(), all.filter((l) => !l.path).map((l) => l.dispatchId).sort())
+  // Nothing is written to the ledger for it.
+  const ledger: LeadLedger = {}
+  await findLostLeads(fakeOrca(), ledger, recovered, NOW, undefined, () => false)
+  assert.deepEqual(ledger, {})
+  assert.equal(worktreeGone(null, () => false), false, 'an unknown path is never gone')
+  assert.equal(worktreeGone('/w/x', () => false), true)
+})
+
+test('a live lead that loses its worktree is found by the removed path, so Remove worktree can dismiss it', async () => {
+  const at = (id: string, path: string | null, o: Partial<LeadRecord> = {}): LeadRecord => ({ dispatchId: id, runId: 'run', taskId: 't', coordinator: 'acme', coordinatorHandle: 'term_c', coordinatorPane: 'tab:l', title: id, agentType: 'claude', path, paneKey: 'pk', orcaSession: 's', seen: '2026-11-30', ...o })
+  const ledger: LeadLedger = { a: at('a', '/w/gone'), b: at('b', '/w/gone', { dismissedAt: '2026-11-29' }), c: at('c', '/w/other'), d: at('d', null), e: at('e', '/w/gone', { restoredAs: 'a' }) }
+  assert.deepEqual(leadsOfPath(ledger, '/w/gone').map((e) => e.dispatchId), ['a'], 'its path only: not one already dismissed, nor one already continued')
+  assert.deepEqual(leadsOfPath(ledger, null), [], 'no path: nothing matches the null entries')
+  assert.deepEqual(leadsOfPath(ledger, '/w/none'), [])
+  const after = markDismissed(ledger, leadsOfPath(ledger, '/w/gone'), '2026-12-01')
+  assert.equal(after.a.dismissedAt, '2026-12-01')
+  assert.equal(after.c.dismissedAt, undefined, 'another worktree is untouched')
+  assert.equal(after.d.dismissedAt, undefined)
+  // Dismissed in the ledger, it is no longer a candidate for findLostLeads (its terminal closed, worker failed).
+  const orca = async (args: string[]): Promise<any> => {
+    if (args[1] === 'run-list') return { runs: [{ id: 'run', coordinator_handle: 'term_c' }] }
+    if (args[1] === 'worker-list') return { workers: [], page: { hasMore: false } }
+    if (args[1] === 'worker-show') return { dispatch: { id: args[3], runId: 'run', taskId: 't', creatorDispatchId: null }, worker: { state: 'failed', stage: 'process_exited', lastError: 'Terminal closed by operator request', worktreeId: 'repo::/w/gone', updatedAt: '2026-11-30T12:00:00Z' } }
+    if (args[1] === 'task-list') return { tasks: [] }
+    return null
+  }
+  const now = Date.parse('2026-12-01T00:00:00Z')
+  assert.deepEqual((await findLostLeads(orca, { a: ledger.a }, new Map(), now, undefined, () => true)).map((l) => l.dispatchId), ['a'], 'before: it comes back as lost')
+  assert.deepEqual(await findLostLeads(orca, { a: after.a }, new Map(), now, undefined, () => true), [], 'after the dismissal: it does not')
+  assert.deepEqual(await findLostLeads(orca, { a: ledger.a }, new Map(), now, undefined, () => false), [], 'nor once its worktree is gone from disk')
 })
 
 // ---------- across an Orca restart: settling inventory ----------

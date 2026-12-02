@@ -70,6 +70,8 @@ if (process.argv[2] === '--steps') {
   process.removeAllListeners('warning')
 
   const home = process.env.HOME
+  // The leads' worktrees, made on disk in step 1: a lead whose worktree is gone is never offered.
+  const fx = join(home, 'fixture')
   const data = join(home, '.orca-flow')
   const src = (f) => pathToFileURL(join(ROOT, f)).href
   const worker = await import(src('src/worker.ts'))
@@ -84,16 +86,16 @@ if (process.argv[2] === '--steps') {
   const orca = { host: { call: async (name) => (name === 'workspace.list' ? { workspaces, truncated: false } : null) }, log: (m) => logs.push(m), panels: { post() {} } }
   const coord = (name) => join(home, 'orca', 'coordinators', name)
   const coordinatorRow = (name, pane, session) => ({ path: coord(name), displayName: name, repo: name, liveTerminalCount: 1, agents: [{ paneKey: pane, orcaSessionId: session, agentType: 'claude', state: 'done', hasLivePty: true, conversationName: `${name} coordinator` }] })
-  const checkout = (agents = []) => ({ identity: { key: 'wt-checkout' }, path: '/fixture/acme/checkout', displayName: 'checkout', repo: 'acme', branch: 'refs/heads/checkout-rewrite', liveTerminalCount: agents.length, lastActivityAt: Date.now(), agents })
-  const build = { identity: { key: 'wt-build' }, path: '/fixture/mono/build', displayName: 'build', repo: 'mono', branch: 'refs/heads/build-fix', liveTerminalCount: 0, lastActivityAt: Date.now(), agents: [] }
+  const checkout = (agents = []) => ({ identity: { key: 'wt-checkout' }, path: `${fx}/acme/checkout`, displayName: 'checkout', repo: 'acme', branch: 'refs/heads/checkout-rewrite', liveTerminalCount: agents.length, lastActivityAt: Date.now(), agents })
+  const build = { identity: { key: 'wt-build' }, path: `${fx}/mono/build`, displayName: 'build', repo: 'mono', branch: 'refs/heads/build-fix', liveTerminalCount: 0, lastActivityAt: Date.now(), agents: [] }
   // The workers Orca's restart recovery left: abandoned with their terminal retained (a lead kept open), or finished.
   const lead = (dispatchId, runId, taskId, pane, agent, worktreeId, workerState = 'abandoned') => ({
     dispatchId, runId, taskId, pane, agent, workerState, terminalState: workerState === 'abandoned' ? 'retained' : 'released', agentTerminalHandle: `term-${dispatchId}`,
     resource: { ownershipState: 'owned', retainedReason: 'user_requested', worktreeId, endpointId: 'rt-before' }, projection: { stage: { detail: workerState === 'abandoned' ? 'terminal_missing' : 'done' }, parent: null }
   })
-  const L1 = lead('ctx_L1', 'run_1', 'task_1', 'tab-L1:1', 'claude', 'repo-acme::/fixture/acme/checkout')
-  const L4 = lead('ctx_L4', 'run_1', 'task_4', 'tab-L4:1', 'claude', 'repo-acme::/fixture/acme/docs', 'succeeded')
-  const L2 = lead('ctx_L2', 'run_2', 'task_2', 'tab-L2:1', 'codex', 'repo-mono::/fixture/mono/build')
+  const L1 = lead('ctx_L1', 'run_1', 'task_1', 'tab-L1:1', 'claude', `repo-acme::${fx}/acme/checkout`)
+  const L4 = lead('ctx_L4', 'run_1', 'task_4', 'tab-L4:1', 'claude', `repo-acme::${fx}/acme/docs`, 'succeeded')
+  const L2 = lead('ctx_L2', 'run_2', 'task_2', 'tab-L2:1', 'codex', `repo-mono::${fx}/mono/build`)
   const runs = { run_1: { id: 'run_1', objective: 'Ship the checkout', coordinator_handle: 'term-acme-old' }, run_2: { id: 'run_2', objective: 'Fix the build', coordinator_handle: 'term-mono-old' } }
   const tasks = { run_1: [{ id: 'task_1', status: 'ready', title: 'Checkout rewrite lead' }, { id: 'task_4', status: 'completed', title: 'Docs lead' }], run_2: [{ id: 'task_2', status: 'ready', title: 'Mono build lead' }] }
   const acmeTerminal = { handle: 'term-acme-new', tabId: 'tab-acme', leafId: '1' }
@@ -139,7 +141,7 @@ if (process.argv[2] === '--steps') {
   const ledger = JSON.parse(readFileSync(join(data, 'leads.json'), 'utf8'))
   ledger.ctx_L1 = { ...ledger.ctx_L1, restoredAs: 'ctx_L1b', links: ['ctx_L1', 'ctx_L1b'] }
   writeFileSync(join(data, 'leads.json'), JSON.stringify(ledger, null, 2))
-  const L1b = { ...lead('ctx_L1b', 'run_1', 'task_1b', 'tab-L1b:1', 'claude', 'repo-acme::/fixture/acme/checkout'), workerState: 'working', terminalState: 'active', terminal: 'term-L1b' }
+  const L1b = { ...lead('ctx_L1b', 'run_1', 'task_1b', 'tab-L1b:1', 'claude', `repo-acme::${fx}/acme/checkout`), workerState: 'working', terminalState: 'active', terminal: 'term-L1b' }
   const restoredPs = [settledPs[0], checkout([{ paneKey: 'tab-L1b:1', orcaSessionId: 'conv-L1', agentType: 'claude', state: 'working', hasLivePty: true, conversationName: 'Checkout rewrite lead' }]), ...settledPs.slice(2)]
   out.restored = await step({ terminals: [acmeTerminal, monoTerminal, { handle: 'term-L1b', tabId: 'tab-L1b', leafId: '1' }], runs: [runs.run_1, runs.run_2], workers: { run_1: [L1, L4, L1b], run_2: [L2] }, tasks }, () => Promise.resolve(restoredPs))
   out.restoredRow = (await worker.snapshot(orca, () => Promise.resolve(restoredPs), () => {}, false, () => null)).rows.flatMap((r) => r.agents).find((a) => a.paneKey === 'tab-L1b:1')?.coordinator ?? null
@@ -153,6 +155,9 @@ if (process.argv[2] === '--steps') {
 const home = mkdtempSync(join(tmpdir(), 'orca-flow-restart-'))
 const data = join(home, '.orca-flow')
 const coordinators = join(home, 'orca', 'coordinators')
+// The leads' worktrees are on disk, as a real checkout is (a lead whose worktree is gone is never offered).
+const fx = join(home, 'fixture')
+for (const wt of ['acme/checkout', 'acme/docs', 'acme/platform', 'mono/build']) mkdirSync(join(fx, wt), { recursive: true })
 const coordinator = (name, oldTerminal) => {
   const dir = join(coordinators, name)
   mkdirSync(dir, { recursive: true })
@@ -163,10 +168,10 @@ coordinator('acme', 'term-acme-old')
 coordinator('mono', 'term-mono-old')
 const entry = (dispatchId, o) => ({ dispatchId, coordinatorHandle: null, coordinatorPane: null, orcaSession: null, seen: TODAY, ...o })
 const ledger = {
-  ctx_L1: entry('ctx_L1', { runId: 'run_1', taskId: 'task_1', coordinator: 'acme', coordinatorHandle: 'term-acme-old', coordinatorPane: 'tab-acme:1', title: 'Checkout rewrite lead', agentType: 'claude', path: '/fixture/acme/checkout', branch: 'checkout-rewrite', paneKey: 'tab-L1:1', orcaSession: 'conv-L1', conversation: { agent: 'claude', id: 'claude-L1' } }),
-  ctx_L2: entry('ctx_L2', { runId: 'run_2', taskId: 'task_2', coordinator: 'mono', coordinatorHandle: 'term-mono-old', coordinatorPane: 'tab-mono:1', title: 'Mono build lead', agentType: 'codex', path: '/fixture/mono/build', branch: 'build-fix', paneKey: 'tab-L2:1', orcaSession: 'conv-L2' }),
-  ctx_L4: entry('ctx_L4', { runId: 'run_1', taskId: 'task_4', coordinator: 'acme', title: 'Docs lead', agentType: 'claude', path: '/fixture/acme/docs', paneKey: 'tab-L4:1', orcaSession: 'conv-L4' }),
-  ctx_U: entry('ctx_U', { runId: 'run_1', taskId: 'task_u', coordinator: 'acme', title: 'Platform lead', agentType: 'claude', path: '/fixture/acme/platform', paneKey: 'tab-U:1', orcaSession: 'conv-U' })
+  ctx_L1: entry('ctx_L1', { runId: 'run_1', taskId: 'task_1', coordinator: 'acme', coordinatorHandle: 'term-acme-old', coordinatorPane: 'tab-acme:1', title: 'Checkout rewrite lead', agentType: 'claude', path: `${fx}/acme/checkout`, branch: 'checkout-rewrite', paneKey: 'tab-L1:1', orcaSession: 'conv-L1', conversation: { agent: 'claude', id: 'claude-L1' } }),
+  ctx_L2: entry('ctx_L2', { runId: 'run_2', taskId: 'task_2', coordinator: 'mono', coordinatorHandle: 'term-mono-old', coordinatorPane: 'tab-mono:1', title: 'Mono build lead', agentType: 'codex', path: `${fx}/mono/build`, branch: 'build-fix', paneKey: 'tab-L2:1', orcaSession: 'conv-L2' }),
+  ctx_L4: entry('ctx_L4', { runId: 'run_1', taskId: 'task_4', coordinator: 'acme', title: 'Docs lead', agentType: 'claude', path: `${fx}/acme/docs`, paneKey: 'tab-L4:1', orcaSession: 'conv-L4' }),
+  ctx_U: entry('ctx_U', { runId: 'run_1', taskId: 'task_u', coordinator: 'acme', title: 'Platform lead', agentType: 'claude', path: `${fx}/acme/platform`, paneKey: 'tab-U:1', orcaSession: 'conv-U' })
 }
 mkdirSync(join(data, 'cards'), { recursive: true })
 writeFileSync(join(data, 'leads.json'), JSON.stringify(ledger, null, 2))

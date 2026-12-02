@@ -375,9 +375,9 @@ test('a dismissed lead is never relinked on its own, nor offered by the stopped 
     return null
   }
   const now = Date.parse('2026-11-30T13:00:00Z')
-  assert.deepEqual((await findLostLeads(orca, { ctx_b: record('ctx_b') }, new Map(), now)).map((l) => [l.dispatchId, l.cause]), [['ctx_b', 'stopped']], 'not dismissed: offered')
+  assert.deepEqual((await findLostLeads(orca, { ctx_b: record('ctx_b') }, new Map(), now, undefined, () => true)).map((l) => [l.dispatchId, l.cause]), [['ctx_b', 'stopped']], 'not dismissed: offered')
   calls.length = 0
-  assert.deepEqual(await findLostLeads(orca, dismissed, new Map(), now), [])
+  assert.deepEqual(await findLostLeads(orca, dismissed, new Map(), now, undefined, () => true), [])
   assert.ok(!calls.some((c) => c[1] === 'worker-show'), 'dismissed: not looked up')
   // Resume or Reattach by hand brings it back under a new dispatch: that entry carries no dismissal.
   const back = linkLedger(dismissed, 'ctx_b', { dispatchId: 'ctx_c', taskId: 't_c', paneKey: 'p' }, TODAY)

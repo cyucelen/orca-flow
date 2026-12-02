@@ -74,7 +74,7 @@ const fake = async (args) => {
   if (args[1] === 'worker-show') return FX.SHOWN[flag('--dispatch')] ?? { dispatch: { followUpOf: null }, worker: {} }
   if (args[1] === 'task-list') return { tasks: FX.TASKS[flag('--run')] ?? [] }
 }
-const lostFound = await LL.findLostLeads(fake, {}, new Map(FX.RECOVERED.map((l) => [l.pane, { title: l.title, agentType: l.agent, orcaSession: l.orcaSession }])), FX.NOW)
+const lostFound = await LL.findLostLeads(fake, {}, new Map(FX.RECOVERED.map((l) => [l.pane, { title: l.title, agentType: l.agent, orcaSession: l.orcaSession }])), FX.NOW, undefined, () => true)
 const lostLeads = LL.placeAll(lostFound, { ledger: {}, owners: FX.OWNERS, coordinators: FX.COORDINATORS, runs: FX.RUNS.map((r) => ({ id: r.id, terminal: r.coordinator_handle })), live: FX.LIVE })
 const lostCoord = (key, session) => { const m = { ...member(session), workspaceId: `folder:${key}` }; return { key, name: key, repos: [], workspaceId: m.workspaceId, session, sessions: { version: 1, current: m.id, members: [m] }, members: [m] } }
 const acmeMain = agent('acme-main', 'claude', 'Acme coordination', { coordinator: 'acme', model: { source: 'seen', name: 'Opus 5.5' } })

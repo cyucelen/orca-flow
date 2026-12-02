@@ -38,7 +38,7 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
-import { classifyUnlinked, currentDispatch, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, currentDispatch, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, leadsOfPath, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1980,7 +1980,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: failed.length === 0, ...(failed.length ? { error: failed.length === 1 ? failed[0].error : `${failed.length} of ${outcomes.length} leads did not come back` } : {}), outcomes }
   }, () => ({ ok: false, error: 'Another Restore is still running; wait for it to finish.', outcomes: [] })))
   /** Dismiss: takes lost leads out of the sidebar without restoring them (recorded in the ledger, so it lasts). */
-  const dismissLeads = (leads: LostLead[]) => {
+  const dismissLeads = (leads: Pick<LostLead, 'dispatchId' | 'runId' | 'taskId' | 'coordinator' | 'title' | 'agentType' | 'path'>[]) => {
     if (!leads.length) return
     writeLeads(markDismissed(readLeads(), leads))
     for (const l of leads) restoredHere.add(l.dispatchId)
@@ -2040,9 +2040,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     const refused = refusedRemote(workspaceId)
     if (refused) return { removed: false, reason: refused }
     const { rows } = await refresh()
-    const result = await removeWorktree(run, rows.find((r) => r.id === workspaceId), force === true)
-    // The worktree is gone, so the leads Orca lost in it can no longer be restored: drop them too.
-    if (result.removed) try { dismissLeads((latest?.lostLeads ?? []).filter((l) => l.worktreeId === workspaceId)) } catch (e) { orca.log(`dismissing leads of ${workspaceId} failed: ${(e as Error).message}`) }
+    const row = rows.find((r) => r.id === workspaceId)
+    const result = await removeWorktree(run, row, force === true)
+    // The worktree is gone, so its leads can no longer be restored: drop the ones already lost in it, and
+    // the live ones the ledger knows there (removing closes their terminal, which Orca records as a failed
+    // worker, so they would come back as "Asleep" rows with no worktree). Best effort; the removal stands.
+    if (result.removed) try {
+      const lostHere = (latest?.lostLeads ?? []).filter((l) => l.worktreeId === workspaceId)
+      const liveHere = leadsOfPath(readLeads(), row?.path).filter((e) => !lostHere.some((l) => l.dispatchId === e.dispatchId))
+      dismissLeads([...lostHere, ...liveHere])
+    } catch (e) { orca.log(`dismissing leads of ${workspaceId} failed: ${(e as Error).message}`) }
     refreshSoon()
     return result
   })
