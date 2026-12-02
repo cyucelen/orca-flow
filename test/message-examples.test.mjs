@@ -82,3 +82,17 @@ test('sample 6, the queued QA list, waits on memory for a new worktree', () => {
   const f = parseFrame(queued.text)
   assert.deepEqual([f.kind, f.blocking, f.waitingOn], ['none', false, 'memory for a new worktree'])
 })
+
+test('a pick about how something looks comes with a visual draft, and every role is told so', () => {
+  const messages = read('../skills/orca-flow/messages.md')
+  assert.match(messages, /^## Picks about how something looks$/m, 'messages.md has the section the roles point to')
+  const looks = SPEC.find((e) => /^Draft: /m.test(e.text))
+  assert.ok(looks, 'messages.md shows a pick that comes with its draft')
+  const f = parseFrame(looks.text)
+  assert.equal(f.kind, 'decision', 'the draft example is a pick')
+  assert.ok(f.options.length >= 2, 'the draft example still lists lettered options')
+  assert.match(f.ask ?? '', /Draft: \S+/, 'the Ask carries the draft link')
+  for (const path of ['../skills/orca-flow/SKILL.md', '../skills/orca-flow/roles/lead.md', '../skills/orca-flow/roles/worker.md']) {
+    assert.match(read(path), /Picks\s+about\s+how\s+something\s+looks/, `${path} points to the visual draft rule`)
+  }
+})

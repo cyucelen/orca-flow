@@ -58,6 +58,26 @@ ask a fact. Its names for them (decision, approval, review, info, action) never 
 
 One Ask per message. With more questions, ask the most important one and add `(+2 more)`.
 
+## Picks about how something looks
+
+The user can't pick a look from words or a table of sizes. So a pick about how something looks
+(layout, spacing, what shows or hides, order) always comes with a visual draft, without the user
+asking for one. It never goes out as text only.
+
+- **One panel per option,** side by side, each named by its letter, at real size and with real
+  data: the names, times and text lengths the screen really shows.
+- **The real app when that is cheap.** When each option is quick to build, a worker builds it and
+  screenshots it in the running app. Otherwise draw an HTML mock with the app's fonts, colors and
+  sizes. Screenshots too go side by side on one HTML page.
+- **Claude:** publish the page as a Claude artifact and put its link in the Ask.
+- **Codex and other agents** (no artifacts): write the same HTML file and open it in Orca's
+  browser, in your worktree: `orca tab create --url file://<absolute path> --worktree current`.
+  The Ask says it is open there. This works for Claude too.
+- **Never take the user's focus.** The user switches between agents all day. Open the draft quietly
+  (it opens behind the tab they see): no `--focus`, no switching worktrees or tabs for them.
+- **Draft not ready yet?** Write `Working` while it is made, and ask when it is in.
+- The Ask still lists the lettered options, one line each, as every pick does.
+
 ## What each message says
 
 - **Progress:** what changed since your last message, and what runs now. Don't retell the story.
@@ -209,7 +229,24 @@ AI Create turns a short document, like the Kaimug onboarding PDF, into 1 lesson;
 **Reply:** A, B or no
 ```
 
-2. One thing is ready, and it needs a yes or no:
+2. A pick about how something looks, with its draft:
+
+```markdown
+Draft: the 3 compact cards side by side at 120 px wide, each with the real 09:30–10:15 slot and its 3 marks.
+
+**Needs your pick**
+
+A compact card in the planner is too narrow to show the full time and its marks side by side, so one of them has to give. How it looks is your call, so the draft draws each option at real size. All three keep the start time readable.
+
+**Ask:** what should a compact card do when its marks don't fit beside the time? Draft: claude.ai/code/artifact/<id>
+- **A. Marks move to a second line (recommended).** Nothing hides; the card grows 14 px.
+- **B. Marks shrink to one dot.** Same height; the marks show only on hover.
+- **C. Only the start time shows.** Marks stay beside it; the end time hides.
+
+**Reply:** A, B or C
+```
+
+3. One thing is ready, and it needs a yes or no:
 
 ```markdown
 Migration 0042_merge_accounts: 1,240 staging users share an email with another user.
@@ -223,7 +260,7 @@ Some users have 2 accounts with the same email, and the fix merges them into one
 **Caution:** the merge changes 1,240 staging user rows. A restore from the nightly backup undoes it.
 ```
 
-3. The PR is ready for review:
+4. The PR is ready for review:
 
 ```markdown
 pnpm dev:native on the iOS simulator and the Android emulator: 14 services up, Metro on :8081.
@@ -237,7 +274,7 @@ Each service of the Isola app now starts only when the app needs it, so a local 
 **Next:** I fix your comments, and merge when you approve.
 ```
 
-4. Two files are missing, and the work can't go on without them:
+5. Two files are missing, and the work can't go on without them:
 
 ```markdown
 Searched: apps/ai-create/eval/docs in mono (10 PDFs, none for JBC or Foodelity) and the 3 BOU-4116 attachments (all screenshots).
@@ -250,7 +287,7 @@ The test run for the lesson fix needs the JBC and Foodelity source PDFs: the doc
 **Reply:** the 2 file paths, or a link
 ```
 
-5. Only the user can do the next step, by hand:
+6. Only the user can do the next step, by hand:
 
 ```markdown
 xcodebuild: error: Developer Mode disabled on "iPhone 15".
@@ -269,7 +306,7 @@ The Isola app does not build for your iPhone: Xcode stops because Developer Mode
 **Next:** I run the device build again.
 ```
 
-6. Work runs on, and two files are needed later:
+7. Work runs on, and two files are needed later:
 
 ```markdown
 A worker runs the plan eval on the 8 documents in apps/ai-create/eval/docs.
@@ -282,7 +319,7 @@ The test run for the lesson fix needs the JBC and Foodelity source PDFs before i
 **Reply:** the 2 file paths, or a link
 ```
 
-7. A worker took the task:
+8. A worker took the task:
 
 ```markdown
 The worker's plan:
@@ -295,7 +332,7 @@ The worker's plan:
 A worker now changes the lesson planner so that each topic of a short document becomes its own lesson (plan above). It runs the planner tests when the change is in. I write again when it reports, with the results.
 ```
 
-8. Nothing runs here until CI ends:
+9. Nothing runs here until CI ends:
 
 ```markdown
 PR #6227: both review comments fixed and pushed. CI started at 14:05; the iOS build usually takes about 25 minutes.
@@ -305,7 +342,7 @@ PR #6227: both review comments fixed and pushed. CI started at 14:05; the iOS bu
 Your 2 review comments on PR #6227, the Isola on-demand services, are fixed and pushed. Nothing runs here until CI ends. If it passes, I merge, as you approved; if it fails, I send the failing job to the worker.
 ```
 
-9. A release is out, and the workstream stays open for feedback:
+10. A release is out, and the workstream stays open for feedback:
 
 ```markdown
 Orca Flow 0.2.39: the sidebar shows the Ask and Reply lines the agent wrote; Up next shows the Reply under the ask.
@@ -315,7 +352,7 @@ Orca Flow 0.2.39: the sidebar shows the Ask and Reply lines the agent wrote; Up 
 Orca Flow 0.2.39 is released and installed: the sidebar now shows each agent's ask and the words to reply with, as the agent wrote them (changes above). It needed no new access. Not checked yet: an ask from a Codex agent, because none asked while I tested. Send feedback here when you have tried it.
 ```
 
-10. The workstream is finished:
+11. The workstream is finished:
 
 ```markdown
 PR #6227 merged at 16:40, and CI on main passed.
@@ -325,7 +362,7 @@ PR #6227 merged at 16:40, and CI on main passed.
 Each service of the Isola app now starts only when the app needs it, so a local start uses less memory. PR #6227 is merged, and CI on main passes. Still not tested: a run on a real iPhone.
 ```
 
-11. A coordinator's Briefing:
+12. A coordinator's Briefing:
 
 ```markdown
 **Idle**
@@ -338,7 +375,7 @@ Two leads wait on you, each in its own chat. AI Create v2 production readiness a
 **Next:** say "next" to open item 1.
 ```
 
-12. A coordinator hands a Linear task to a lead, with a route line only:
+13. A coordinator hands a Linear task to a lead, with a route line only:
 
 ```markdown
 BOU-4206 → lead in mono/bou-4206-aic-split-lessons · today

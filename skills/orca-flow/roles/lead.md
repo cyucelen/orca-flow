@@ -226,6 +226,11 @@ the user decides about it you ask them yourself, in your own chat: put the one A
 written as [messages.md](../messages.md) says, and end your turn. The
 sidebar puts it on your card and in the user's queue; the coordinator never asks or relays it.
 
+**A pick about how something looks** (layout, spacing, what shows or hides, order) goes out with a
+visual draft, as [messages.md](../messages.md) says under Picks about how something looks. Make it
+before you ask: an HTML mock yourself when it fits this turn, or a worker for anything more, such
+as screenshots of each option in the real app. The user never has to ask for a draft.
+
 Your dispatch preamble says to ask the coordinator with `orca orchestration ask`. As a lead, use
 that only for what the coordinator owns:
 

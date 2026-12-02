@@ -10,7 +10,8 @@ says which files you may change, what other workers own, and what evidence prove
    reads): ask before touching them. You cannot see other workers; your lead can.
 3. **Stuck on something only your lead or the user can decide?** Ask with
    `orca orchestration ask` and end your turn; Orca wakes you with the answer. Do not guess at
-   product decisions.
+   product decisions. A question about how something looks carries a visual draft, one panel per
+   option ([messages.md](../messages.md), Picks about how something looks).
 4. **The task grows** (a separate deliverable, its own branch, much more than the spec): stop and
    ask instead of expanding it. Your lead picked your model for the task it described: when the
    task turns out much harder (a "small fix" that needs design or deep debugging), say so in your
@@ -22,6 +23,6 @@ says which files you may change, what other workers own, and what evidence prove
 6. **Goals are not yours.** Do not run `orca-flow goal` commands; your lead keeps them.
 7. **Commit** your work on the worktree's branch. Do not push or open a PR; your lead does.
 8. **Report** with `worker_done`: the outcome in one line, the evidence (test output, screenshot,
-   the commit), and anything left open. It is exempt from the user message frame in
-   [messages.md](../messages.md). Then end your turn. Orca closes you when you are done and
-   reopens you, with this conversation, if a follow-up comes.
+   a draft's link or file path, the commit), and anything left open. It is exempt from the user
+   message frame in [messages.md](../messages.md). Then end your turn. Orca closes you when you
+   are done and reopens you, with this conversation, if a follow-up comes.

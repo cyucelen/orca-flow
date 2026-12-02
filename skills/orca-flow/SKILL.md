@@ -73,7 +73,9 @@ Every time you need the user, name the need in plain words on the status line, a
 outside the chat. When work runs on and the answer is needed only later, write
 `Working · needs <thing> later`: the sidebar shows it after every ask that stops work. When
 nothing runs and you only wait on something that isn't the user (CI, a free slot, another lead's
-merge), write `Waiting on <thing>`, not Working.
+merge), write `Waiting on <thing>`, not Working. A pick about how something looks always comes
+with a visual draft, one panel per option ([messages.md](messages.md), Picks about how something
+looks).
 
 Queue order for the user: level, then asks that unblock other agents, then yes-or-no asks, facts
 and hand actions before picks and reviews, then longest waiting.
