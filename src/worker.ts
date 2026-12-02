@@ -1345,7 +1345,12 @@ export async function snapshot(
     const modeled = withModels(routed, lineage.dispatchIdOf, readRouteChoices(), (a) => a.paneKey ? seenModel(findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType })) : null)
     // Each live agent's provider conversation (Claude session, Codex thread): the same in every terminal it is resumed in.
     const transcriptConversation = (a: AgentInfo) => { const f = findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSession, provider: a.agentType }); return f.path ? f.source?.providerSession ?? null : null }
-    const conversationOf = (a: AgentInfo) => conversationOfAgent(a, transcriptConversation)
+    // Read once per agent per snapshot: the ledger, relink and the lost-lead dedupe below all ask.
+    const conversations = new Map<string, Conversation | null>()
+    const conversationOf = (a: AgentInfo) => {
+      if (!conversations.has(a.paneKey)) conversations.set(a.paneKey, conversationOfAgent(a, transcriptConversation))
+      return conversations.get(a.paneKey) ?? null
+    }
     // Record every live lead's coordinator, run and conversation, so a lead whose process exits is placed, restored and relinked (src/lost-leads.ts).
     const ledger = readLeads()
     const leads = lineageAt > 0 ? rememberLeads(modeled, lineage, ledger, undefined, conversationOf) : null
@@ -1369,7 +1374,9 @@ export async function snapshot(
     // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
     const all = umbrellaRows(marked, lineage.dispatchIdOf, ledgerNow, lineageAt > 0, UMBRELLAS_FILE, (line) => orca.log(line))
     // Across an Orca restart: until Orca's inventory settles, a lead shown before stays, as checking; once settled, what was shown is saved for the next start.
-    const liveAgents: LiveAgent[] = marked.flatMap((r) => r.agents.filter((a) => a.live !== false).map((a) => ({ dispatch: lineage.dispatchIdOf?.get(a.paneKey) ?? null, orcaSession: a.orcaSession, paneKey: a.paneKey })))
+    // Each carries its provider conversation, so a lead running again under a new Orca session and pane (a resume in
+    // another terminal, pane bound to a dispatch or not) never also shows as an Asleep row: one row per lead.
+    const liveAgents: LiveAgent[] = marked.flatMap((r) => r.agents.filter((a) => a.live !== false).map((a) => ({ dispatch: lineage.dispatchIdOf?.get(a.paneKey) ?? null, orcaSession: a.orcaSession, paneKey: a.paneKey, conversation: lineageAt > 0 ? conversationOf(a) : null })))
     const shown = readShown(lostSeam.shownFile)
     const settled = lineageAt > 0 && lostScanSettled(lostScan, expectedRuns(shown, ledgerNow, new Date().toISOString().slice(0, 10)), firstSnapshotAt, lostSeam.now(), lostSeam.settleMs)
     lostSettled = settled

@@ -431,6 +431,25 @@ test('restart: one row per lead: not when it was continued (a scan read before t
   assert.ok(rows.every((r) => !r.checking))
   assert.equal(rows[0].coordinator, 'acme', "placed by the scan's own run handle while the lineage has no runs yet")
   assert.equal(lostLeadsOf([f('b')], ctx, new Set(), [{ dispatch: 'b', orcaSession: null, paneKey: 'x' }]).length, 0, 'its dispatch is live')
+
+  // Its pane still bound to its own dead dispatch in Orca's lineage (restarted in the same terminal): not also lost.
+  assert.equal(lostLeadsOf([f('b')], ctx, new Set(), [{ dispatch: 'b', orcaSession: 'conv-new', paneKey: 'tab-b:1' }]).length, 0, 'it runs again in its own pane, under a new Orca session')
+})
+
+test('a lead that runs again under a new Orca session and pane is never also an Asleep row: its provider conversation names it', () => {
+  const claude = { agent: 'claude', id: 'claude-conv-b' }
+  const ledger: LeadLedger = { b: rec('b', { conversation: claude, orcaSession: 'conv-b', paneKey: 'tab-b:1' }), c: rec('c', { conversation: { agent: 'claude', id: 'other' } }) }
+  const f = (id: string): FoundLead => ({ dispatchId: id, runId: 'run_1', taskId: `task_${id}`, title: id, agentType: 'claude', worktreeId: `r::/w/${id}`, path: `/w/${id}`, lostAt: 1, paneKey: `tab-${id}:1`, orcaSession: `conv-${id}`, runHandle: 'term_run' })
+  const ctx = { ledger, owners: {}, coordinators: [], runs: [], live: new Map<string, string>() }
+  // Resumed in another terminal: a new pane, a new Orca session, and a dispatch of its own (or none yet).
+  for (const dispatch of [null, 'ctx_elsewhere']) {
+    const resumed = { dispatch, orcaSession: 'conv-new', paneKey: 'tab-new:1', conversation: claude }
+    assert.deepEqual(lostLeadsOf([f('b'), f('c')], ctx, new Set(), [resumed]).map((r) => r.dispatchId), ['c'], `b runs again (dispatch ${dispatch}): one row, the live one`)
+  }
+  // Without the conversation nothing names it: which is why the worker gives every live agent its conversation.
+  assert.deepEqual(lostLeadsOf([f('b')], ctx, new Set(), [{ dispatch: null, orcaSession: 'conv-new', paneKey: 'tab-new:1' }]).map((r) => r.dispatchId), ['b'])
+  const worker = readFileSync(new URL('./worker.ts', import.meta.url).pathname, 'utf8')
+  assert.match(worker, /const liveAgents: LiveAgent\[\] = [^\n]*conversation: lineageAt > 0 \? conversationOf\(a\)/)
 })
 
 test('the ledger keeps each lead’s branch', () => {
