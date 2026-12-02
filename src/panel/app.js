@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 
-import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
+import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators,               } from '../goals-view.js'
 
@@ -17,7 +17,7 @@ import { pressGate } from './press.js'
 import { openerToggle } from './opener.js'
 import { externalLink } from './links.js'
 import { findByKey, stableKey } from './stable.js'
-import { canRemove } from '../rank.js'
+import { canRemove, worktreeRowOf } from '../rank.js'
 import { sessionChoices } from '../coordinator-sessions.js'
 import { providerBadge, providerOf } from '../providers.js'
 import { PROVIDER_LOGOS } from '../provider-logos.js'
@@ -1003,10 +1003,25 @@ async function removeWorktree(row              , target        )                
   // A worktree can hold several chats; say they all go with it.
   const chats = row.agents.length > 1 ? `Removes ${row.name} and its ${row.agents.length} chats. Their sessions end` : 'Its sessions end'
   if (!(await confirmAction('remove-worktree', `Remove ${row.name}?`, `${chats} and the checkout is deleted.${row.branch ? ' The branch is kept.' : ''}`, 'Remove'))) return
-  const remove = (force         ) => orca.plugin.request('sidebar.removeWorktree', { workspaceId: row.id, force }, { timeoutMs: 200_000 })
+  // The leads that ran in this worktree lose their live rows when its sessions close, and come back as
+  // lost rows: the row clicked may be gone, so they show what it shows (Removing…, then why it failed).
+  let leads           = []
+  const remove = async (force         ) => {
+    const r = await orca.plugin.request('sidebar.removeWorktree', { workspaceId: row.id, force }, { timeoutMs: 200_000 })
+    if (r.leads) leads = r.leads
+    return r
+  }
+  const follow = () => {
+    const status = ui.status.get(target)
+    for (const key of removalFollowers(snap?.lostLeads ?? [], row, leads, target)) {
+      if (status && status.tone !== 'ok') ui.status.set(key, status)
+      else ui.status.delete(key)
+    }
+    draw()
+  }
   // Set by the first try when what stands in the way can be waived.
   let waivable = null
-  await inline(target, 'Removing…', 'Removed', async () => {
+  const first = inline(target, 'Removing…', 'Removed', async () => {
     const r = await remove(false)
     if (!r.removed && r.reason && (r.waivable || r.branch)) {
       waivable = { reason: r.reason, branch: r.branch ?? null, dirty: r.dirty ?? [] }
@@ -1014,9 +1029,12 @@ async function removeWorktree(row              , target        )                
     }
     return r
   }, () => waivable === null)
+  follow()
+  await first
+  follow()
   if (!waivable) return
   ui.status.delete(target)
-  draw()
+  follow()
   const { reason, branch, dirty } = waivable
   const files = dirty.length <= 3 ? dirty.join(', ') : `${dirty.slice(0, 3).join(', ')} and ${dirty.length - 3} more`
   const lost = dirty.length ? ` Uncommitted changes will be lost: ${files}.` : ''
@@ -1027,8 +1045,12 @@ async function removeWorktree(row              , target        )                
   const kept = branch ? ' The branch and its commits are kept.' : reason === 'commit not on main' ? ' Its commit is lost unless another branch or tag holds it.' : ''
   const body = `${warning}${lost}${kept}`.trim()
   // Losing work is never remembered: this one always asks.
-  if (await confirmAction('remove-anyway', `Remove ${row.name} anyway?`, body, 'Remove anyway', 'trash', 'danger', false))
-    await inline(target, 'Removing…', 'Removed', () => remove(true))
+  if (await confirmAction('remove-anyway', `Remove ${row.name} anyway?`, body, 'Remove anyway', 'trash', 'danger', false)) {
+    const again = inline(target, 'Removing…', 'Removed', () => remove(true))
+    follow()
+    await again
+    follow()
+  }
 }
 
 function handoverItems(c             , compact         )             {
@@ -1228,7 +1250,8 @@ document.addEventListener('contextmenu', (e) => {
  */
 function lostMenu(l          )             {
   const target = `agent:lost:${l.dispatchId}`
-  const row = snap?.rows.find((r) => r.id === l.worktreeId)
+  // By path: a lead's worktreeId (Orca's `<repoId>::<path>`) is never a row's id (`identity:…`).
+  const row = worktreeRowOf(snap?.rows ?? [], l)
   const { head, restoreAll, workspace: ws } = lostMenuPlan(l, snap?.lostLeads ?? [], coordinatorName(l.coordinator, snap?.coordinators ?? []), row)
   const items             = [
     'restore' in head ? { label: head.fresh ? 'Restore (may start fresh)' : 'Restore', icon: 'restart', run: () => void restoreLeads([l.dispatchId]) }

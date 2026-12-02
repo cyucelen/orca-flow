@@ -12,7 +12,7 @@ import { approvalSummary } from './approval.js'
 import { AGY_WAITING_TIP, CODEX_WAITING_TIP, RELOAD_TIP, visibleReload } from './skill-reload.js'
 import { mixedProviders, providerBadge, providerMark, providerOf } from './providers.js'
 import { PROVIDER_LOGOS } from './provider-logos.js'
-import { asksYou, byUrgency, canRemove, claimsAsk, holdsWorkstream, laterAsk, monitoring, waitingQueue, worktreeLead } from './rank.js'
+import { asksYou, byUrgency, canRemove, claimsAsk, holdsWorkstream, laterAsk, leadInWorktree, monitoring, waitingQueue, worktreeLead } from './rank.js'
 import { BEAMS, capGlyph, headLines, nodeX, rowLines, trunkX,                } from './lines.js'
 import { goalsHead, goalsRows, nextButton,               } from './goals-view.js'
 import { ARROW } from './icons.js'
@@ -352,7 +352,9 @@ export const unlinkedMark = (u                                    ) =>
  * that coordinator has two or more lost leads. Then Dismiss (always: it takes the lead off the
  * sidebar without restoring it) and, from `row` (the real workspace row of the lead's worktree, null
  * when the worktree is gone), the same worktree actions as a sleeping lead's menu: Priority, Open PR
- * (only when it has one) and Remove worktree (only when canRemove allows it).
+ * (only when it has one) and Remove worktree (only when canRemove allows it). `row` is found by
+ * worktreeRowOf (src/rank.ts), by path: a lead's worktreeId is no row id. A lead with no row to act
+ * on gets none of them. A lead that ran in a coordinator's folder (`folder`) never has a worktree row.
  */
 export function lostMenuPlan(l             , all               , coordinator        , row                      )
 
@@ -360,6 +362,8 @@ export function lostMenuPlan(l             , all               , coordinator    
 
 
   {
+  // A coordinator's folder is no worktree, whatever row stands for it.
+  const worktree = l.folder ? null : row
   // Restore all never takes a lead whose task moved on (only its own Reattach does), nor one Orca has not listed yet.
   const mine = all.filter((x) => x.coordinator === l.coordinator && !x.movedOn && !x.checking)
   return {
@@ -367,9 +371,20 @@ export function lostMenuPlan(l             , all               , coordinator    
       : l.movedOn ? (l.sender ? { reattach: true } : { cantRestore: `Can't reattach yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) })
       : l.sender ? { restore: true, ...(l.resumable === false ? { fresh: true          } : {}) } : { cantRestore: `Can't restore yet: ${coordinator} is asleep`, tip: lostTip(l, coordinator) },
     restoreAll: mine.length >= 2 ? { ids: mine.map((x) => x.dispatchId), key: `restore:${l.coordinator}` } : null,
-    workspace: row ? { id: row.id, priority: row.priority, pr: row.pr ? { number: row.pr.number, url: row.pr.url } : null, canRemove: canRemove(row) } : null,
+    workspace: worktree ? { id: worktree.id, priority: worktree.priority, pr: worktree.pr ? { number: worktree.pr.number, url: worktree.pr.url } : null, canRemove: canRemove(worktree) } : null,
     dismiss: true
   }
+}
+
+/**
+ * The status keys of the lost rows that share a worktree removal's progress and outcome: the lost
+ * leads that ran in `row` (by path, see leadInWorktree) and `leads` (the dispatches the worker named
+ * for a removal it did not finish), other than the row the person clicked (`target`). Removing closes
+ * the worktree's sessions, so the row clicked can be gone by the time it fails: these are what is left to show why.
+ */
+export function removalFollowers(lost            , row                                   , leads          , target        )           {
+  const ids = new Set([...lost.filter((l) => leadInWorktree(l, row)).map((l) => l.dispatchId), ...leads])
+  return [...ids].map((id) => `agent:lost:${id}`).filter((key) => key !== target)
 }
 
 /**

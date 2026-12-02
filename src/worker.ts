@@ -24,7 +24,7 @@ import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue
 import { associateSession, chooseSession, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
 import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, finishedAgents, freeLooks, localRows, NO_RESUME_ID, runSession, showable, type ChatTarget } from './view.ts'
 import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, HostView, LinearData, LostLead, Priority, RestoreOutcome, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
-import { claimsAsk, leadAgent, nextTarget } from './rank.ts'
+import { claimsAsk, leadAgent, leadInWorktree, nextTarget } from './rank.ts'
 import { createWriter } from './writer.ts'
 import { configFile, configuredWriters, readSettings, writeSettings } from './config.ts'
 import { settingsToSave, WRITER_PROVIDERS, type WriterStatus } from './settings.ts'
@@ -39,7 +39,7 @@ import { completeSelection, continueHandover, handoverPrompt, handoverStatus, re
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
 import { keepLeadsOpen, newKeepState } from './keep-leads-open.ts'
-import { classifyUnlinked, currentDispatch, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, leadsOfPath, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, currentDispatch, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1003,6 +1003,41 @@ let lostFound: FoundLead[] = []
 let lostAt = 0
 let lostLoading = false
 const restoredHere = new Set<string>()
+/** The lost leads of the last snapshot before any was hidden (lostWhileRemoving): what a removal dismisses. */
+let lostPlaced: LostLead[] = []
+
+/**
+ * A worktree whose removal runs (sidebar.removeWorktree). Removal closes its sessions first and runs a
+ * slow archive hook, so for a minute the leads in it would show as "Asleep · Restore" (Orca records a
+ * closed terminal as a failed worker) and the row the person clicked would be gone, with its
+ * "Removing…" status. `shown` holds the lost leads already on screen when it started (they stay, and
+ * show its progress); `row` is the worktree's row from then, kept on screen until the removal ends.
+ */
+export type Removal = { id: string; path: string | null; shown: Set<string>; row: WorkspaceRow }
+const removals = new Map<string, Removal>()
+
+/** Pure: the lost leads, without the ones that appeared in a worktree being removed (those that were shown before stay). */
+export function lostWhileRemoving<L extends LostLead>(lost: L[], removing: Iterable<Pick<Removal, 'id' | 'path' | 'shown'>>): L[] {
+  const mine = [...removing]
+  return mine.length ? lost.filter((l) => !mine.some((r) => !r.shown.has(l.dispatchId) && leadInWorktree(l, r))) : lost
+}
+
+/**
+ * Pure: the rows with each worktree being removed as it was when the removal began: the agents whose
+ * sessions the removal closed stay on screen (as they were) until it ends, so their rows can show
+ * "Removing…" and, when it fails, why. Rows of other worktrees are untouched.
+ */
+export function withRemoving(rows: WorkspaceRow[], removing: Iterable<Pick<Removal, 'id' | 'row'>>): WorkspaceRow[] {
+  let out = rows
+  for (const { id, row: before } of removing) {
+    const now = out.find((r) => r.id === id)
+    if (!now) { out = [...out, before]; continue }
+    const have = new Set(now.agents.map((a) => a.paneKey))
+    const closed = before.agents.filter((a) => !have.has(a.paneKey))
+    if (closed.length) out = out.map((r) => r === now ? { ...now, agents: [...now.agents, ...closed] } : r)
+  }
+  return out
+}
 const LOST_RECHECK_MS = 5 * 60_000
 /** While Orca's inventory is still settling after a start (lostScanSettled), the scan runs again this soon. */
 const LOST_RETRY_MS = 15_000
@@ -1404,7 +1439,9 @@ export async function snapshot(
     const shown = readShown(lostSeam.shownFile)
     const settled = lineageAt > 0 && lostScanSettled(lostScan, expectedRuns(shown, ledgerNow, new Date().toISOString().slice(0, 10)), firstSnapshotAt, lostSeam.now(), lostSeam.settleMs)
     lostSettled = settled
-    const lostLeads = restartLeadsOf(withConversations(lostFound), { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown, agents: liveAgents, settled, listedRuns: lostScan?.runs ?? [] }, new Set([...restoredHere, ...running]))
+    lostPlaced = restartLeadsOf(withConversations(lostFound), { ledger: ledgerNow, owners: remembered ?? owners, coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown, agents: liveAgents, settled, listedRuns: lostScan?.runs ?? [] }, new Set([...restoredHere, ...running]))
+    // A worktree being removed: the leads its closed sessions turn into lost ones stay hidden until it ends.
+    const lostLeads = lostWhileRemoving(lostPlaced, removals.values())
     const lineageRuns = new Set((lineage.runs ?? []).map((r) => r.id))
     if (settled) try { writeShown(shownNow(ledgerNow, liveAgents, lostLeads, shown, (runId) => Boolean(lostScan?.runs.includes(runId)) && lineageRuns.has(runId)), lostSeam.shownFile) } catch (e) { orca.log(`saving the shown leads failed: ${(e as Error).message}`) }
     allRows = all
@@ -1446,7 +1483,7 @@ export async function snapshot(
     }
     // A bot's workspaces show in the Bots section only: not in the tree or search.
     const botRows = all.filter((r) => isBotRow(r))
-    const rows = foldCoordinatorFolders(all.filter((r) => !isBotRow(r)), coordinators, onDisk.map((c) => c.dir))
+    const rows = withRemoving(foldCoordinatorFolders(all.filter((r) => !isBotRow(r)), coordinators, onDisk.map((c) => c.dir)), removals.values())
     for (const c of coordinators) {
       c.split = projectSplit(c, all, roots, splitEvidence)
       if (c.split) c.routing = 'Main and auxiliary conversations receive reports for the runs shown under their names.'
@@ -1466,7 +1503,7 @@ export async function snapshot(
     // Orca's CLI is not ready (a cold start): the leads shown before, and any the scan found, stay in the tree meanwhile.
     let lostLeads: LostLeadRow[] = []
     try {
-      lostLeads = restartLeadsOf(withConversations(lostFound), { ledger: readLeads(), owners: readOwners(), coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown: readShown(lostSeam.shownFile), agents: [], settled: lostSettled, listedRuns: lostScan?.runs ?? [] }, restoredHere)
+      lostLeads = lostWhileRemoving(restartLeadsOf(withConversations(lostFound), { ledger: readLeads(), owners: readOwners(), coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown: readShown(lostSeam.shownFile), agents: [], settled: lostSettled, listedRuns: lostScan?.runs ?? [] }, restoredHere), removals.values())
     } catch (err) { orca.log(`lost leads while Orca starts failed: ${(err as Error).message}`) }
     return { rows: (await fromApi(orca)).filter((r) => !isBotRow(r)), source: 'api', capacity: null, coordinators, ...(lostLeads.length ? { lostLeads } : {}) }
   }
@@ -2072,17 +2109,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (refused) return { removed: false, reason: refused }
     const { rows } = await refresh()
     const row = rows.find((r) => r.id === workspaceId)
-    const result = await removeWorktree(run, row, force === true)
+    // The leads that ran here, now: they are dismissed once it is gone, and told of it if it is not.
+    const here = row ? leadsOfWorktree(lostPlaced, readLeads(), row).map((l) => l.dispatchId) : []
+    if (row) removals.set(workspaceId, { id: workspaceId, path: row.path, shown: new Set((latest?.lostLeads ?? []).filter((l) => leadInWorktree(l, row)).map((l) => l.dispatchId)), row })
+    let result: Awaited<ReturnType<typeof removeWorktree>>
+    try { result = await removeWorktree(run, row, force === true) } finally { removals.delete(workspaceId) }
     // The worktree is gone, so its leads can no longer be restored: drop the ones already lost in it, and
     // the live ones the ledger knows there (removing closes their terminal, which Orca records as a failed
     // worker, so they would come back as "Asleep" rows with no worktree). Best effort; the removal stands.
     if (result.removed) try {
-      const lostHere = (latest?.lostLeads ?? []).filter((l) => l.worktreeId === workspaceId)
-      const liveHere = leadsOfPath(readLeads(), row?.path).filter((e) => !lostHere.some((l) => l.dispatchId === e.dispatchId))
-      dismissLeads([...lostHere, ...liveHere])
+      if (row) dismissLeads(leadsOfWorktree(lostPlaced, readLeads(), row))
     } catch (e) { orca.log(`dismissing leads of ${workspaceId} failed: ${(e as Error).message}`) }
+    // Kept: its sessions may be closed by now, so its leads are lost ones to find again soon, and the
+    // panel shows the reason on their rows, which are the ones left to see.
+    else lostAt = 0
     refreshSoon()
-    return result
+    return result.removed || !here.length ? result : { ...result, leads: here }
   })
 
   // ---------- coordinators: create and open ----------

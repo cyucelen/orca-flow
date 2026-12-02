@@ -55,6 +55,37 @@ export const workingIn = (row              )                        => row.agent
 /** The sidebar offers to remove a worktree only when it is not the main checkout and no agent there is mid-turn. */
 export const canRemove = (row              )          => !row.main && !row.folderOf && !workingIn(row)
 
+// ---------- which worktree a lost lead ran in ----------
+//
+// Sidebar rows are keyed `identity:<wt2 key>` (src/worker.ts workspaceId), but a lost lead carries
+// Orca's worker worktreeId, `<repoId>::<path>` ('' or `ledger::<path>` for a lead only the ledger
+// knows). The two never share an id; the checkout path is what they have in common, so every match
+// goes through here.
+
+const trimmed = (p        ) => (p.length > 1 ? p.replace(/\/+$/, '') : p)
+
+/** Whether two checkout paths are the same folder (a trailing slash aside). Unknown (null) matches nothing. */
+export const samePath = (a                           , b                           )          => Boolean(a && b && trimmed(a) === trimmed(b))
+
+/** The checkout path inside an Orca worktree id (`<repoId>::<path>`, or the ledger's `ledger::<path>`), else null. */
+export function pathOfWorktreeId(id                           )                {
+  const at = id ? id.indexOf('::') : -1
+  return id && at >= 0 && id.length > at + 2 ? id.slice(at + 2) : null
+}
+
+/** Whether a lost lead ran in the worktree `wt` (a row's id and path): by the path, its own or its worktreeId's, or by an equal id. */
+export function leadInWorktree(lead                                               , wt                                      )          {
+  if (lead.worktreeId && lead.worktreeId === wt.id) return true
+  return samePath(lead.path ?? pathOfWorktreeId(lead.worktreeId), wt.path)
+}
+
+/**
+ * The worktree row a lost lead ran in, or undefined (it is gone, or not in Orca). A coordinator's folder
+ * is no worktree, and a paired host's row is never this machine's: a lost lead is always a local one.
+ */
+export const worktreeRowOf = (rows                , lead                                               )                           =>
+  rows.find((r) => !r.folderOf && !r.host && leadInWorktree(lead, r))
+
 /** The agent that speaks for the workspace: the one asking, else the most urgent state. */
 /** The agent no other agent in its worktree dispatched (the first, when several were started by hand). */
 export const worktreeLead = (row                              )                        =>

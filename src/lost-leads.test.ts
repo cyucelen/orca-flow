@@ -280,11 +280,11 @@ test('a lost lead’s menu takes Priority, Open PR and Remove worktree from its 
   assert.equal('cantRestore' in asleep.head, true)
   assert.deepEqual(asleep.restoreAll, { ids: ['a', 'b'], key: 'restore:acme' })
   assert.equal(asleep.workspace?.pr?.number, 42)
-  // The panel builds the menu from the real row of l.worktreeId, in this order.
+  // The panel builds the menu from the real row of the lead's worktree, found by path (worktreeRowOf), in this order.
   const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
   assert.match(app, /snap\.lostLeads\?\.find\(\(l\) => `lost:\$\{l\.dispatchId\}` === id\)/, 'the contextmenu handler finds the lead by its pane key')
   const menu = app.slice(app.indexOf('function lostMenu('), app.indexOf('/** The menu a button opens with a click'))
-  assert.match(menu, /snap\?\.rows\.find\(\(r\) => r\.id === l\.worktreeId\)/)
+  assert.match(menu, /worktreeRowOf\(snap\?\.rows \?\? \[\], l\)/)
   const order = ['restoreLeads([l.dispatchId])', 'restoreLeads(restoreAll.ids', "'separator'", "chips: 'Priority'", 'Open PR #', "label: 'Dismiss'", 'Remove worktree'].map((t) => menu.indexOf(t))
   assert.ok(order.every((i) => i >= 0) && order.every((i, k) => k === 0 || i > order[k - 1]), `menu order: ${order}`)
   assert.match(menu, /sidebar\.dismissLead/)
@@ -325,9 +325,8 @@ test('Dismiss is kept in the ledger: the lead leaves the snapshot, and no prunin
   // The sidebar request is wired in the worker, and Remove worktree drops the leads lost in that worktree.
   const worker = readFileSync(new URL('./worker.ts', import.meta.url).pathname, 'utf8')
   assert.match(worker, /orca\.panels\.handle\('sidebar\.dismissLead'/)
-  const removal = worker.slice(worker.indexOf("handle('sidebar.removeWorktree'"), worker.indexOf("handle('sidebar.removeWorktree'") + 900)
-  assert.match(removal, /result\.removed[\s\S]*l\.worktreeId === workspaceId/)
-  assert.match(removal, /result\.removed[\s\S]*leadsOfPath\(readLeads\(\), row\?\.path\)/, 'and the live leads the ledger knows in that worktree')
+  const removal = worker.slice(worker.indexOf("handle('sidebar.removeWorktree'"), worker.indexOf("handle('sidebar.removeWorktree'") + 2000)
+  assert.match(removal, /result\.removed[\s\S]*dismissLeads\(leadsOfWorktree\(lostPlaced, readLeads\(\), row\)\)/, 'the lost leads in that worktree, and the live leads the ledger knows there')
 })
 
 test('a lead whose worktree is gone from disk is not offered; one whose path exists, or is unknown, still is', async () => {

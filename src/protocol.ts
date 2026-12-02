@@ -376,6 +376,8 @@ export type LostLead = {
   path: string | null
   /** Its project, for the row's color. */
   repo: string
+  /** The coordinator whose own folder it ran in (its key): no worktree, so nothing to remove. */
+  folder?: string
   /** When Orca abandoned it (ms). */
   lostAt: number
   /** The live terminal Restore sends from (its run's coordinator); null: that coordinator is asleep. */
@@ -824,7 +826,7 @@ declare module 'orca' {
     'sidebar.reattachLead': { input: { pane?: string; dispatchId?: string }; output: { ok: boolean; error?: string; warnings?: string[] } }
     'sidebar.resumeConversation': { input: { workspaceId: string; pane: string }; output: { ok: boolean; error?: string; starting?: boolean; /** Resumed, but without its coordinator link: why. */ note?: string } }
     /** Removes a worktree after re-checking that it is clean and its PR merged. */
-    'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean } }
+    'sidebar.removeWorktree': { input: { workspaceId: string; force?: boolean }; output: { removed: boolean; reason?: string; branch?: string; dirty?: string[]; waivable?: boolean; /** A removal not finished: the leads that ran there, whose rows show why. */ leads?: string[] } }
     /** Creates its folder, instructions and empty membership; first click chooses/starts a provider. */
     'sidebar.createCoordinator': { input: { name: string; look: Look }; output: { ok: boolean; error?: string } }
     /** Sets a workstream's priority on its card (null clears it); Up next re-ranks. */
