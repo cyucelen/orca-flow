@@ -4,7 +4,7 @@ import { assert, test } from 'orca/testing'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { continuedDispatches, findLostLeads, leadsOfPath, worktreeGone, genericTitle, lostInRestart, lostScanSettled, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, provisionalLeads, readRecoveredLeads, readShown, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, RESTORE_BODY, restoreFits, restoreLead, senderFor, writeShown, type FoundLead, type LeadLedger, type LeadRecord } from './lost-leads.ts'
+import { continuedDispatches, findLostLeads, leadsOfPath, worktreeGone, genericTitle, lostInRestart, lostScanSettled, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, provisionalLeads, readRecoveredLeads, readShown, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, stoppedCandidates, RESTORE_BODY, restoreFits, restoreLead, senderFor, writeShown, type FoundLead, type LeadLedger, type LeadRecord } from './lost-leads.ts'
 import { COORDINATORS, LIVE, NEWEST, NOW, OWNERS, RECOVERED, RETAINED, RUNS, SHOWN, TASKS } from './lost-leads-fixture.ts'
 import { emptyUi, lostMenuPlan, lostTip, render } from './view.ts'
 import { expectedRuns, lostLeadsOf, restartLeadsOf, shownNow, stillLost } from './worker.ts'
@@ -467,4 +467,30 @@ test('a second Restore click, or Restore all right after one, sends nothing twic
   const ledger = markRestored({}, lost[1], 'b2', '2026-11-30')
   assert.equal(stillLost('b', lost, new Set(), ledger), undefined, 'the ledger says it continues as b2, though the snapshot still lists it')
   assert.equal(stillLost('zzz', lost, new Set(), {}), undefined)
+})
+
+test("a paired host's lead never reaches the lost-lead scan, so the gone-from-disk check never hides one", async () => {
+  // This Mac's record of a lead started with --on: only `server`, no terminal, terminal state or resource (as checked on a paired host).
+  const RUN = 'run_paired'
+  const remote = { dispatchId: 'ctx_paired_lead', taskId: 'task_paired', runId: RUN, workerState: 'abandoned', dispatchStatus: 'failed', agentTerminalHandle: null, terminalState: null, resource: null, projection: { stage: { detail: 'terminal_missing' }, parent: null }, server: { environmentId: 'env-caca', name: 'caca', asOf: '2026-11-30T12:00:00Z' } }
+  // Not a candidate even in the worst case: listed as retained, its Orca state saying lost in a restart or stopped.
+  assert.deepEqual(restartCandidates([remote], {}), [], 'no resource, so not kept open here, and never in the ledger')
+  assert.deepEqual(stoppedCandidates([{ ...remote, workerState: 'stopped' }], {}), [])
+  const calls: string[][] = []
+  const orca = async (args: string[]): Promise<any> => {
+    calls.push(args)
+    if (args[1] === 'run-list') return { runs: [{ id: RUN, coordinator_handle: 'term_c' }] }
+    if (args[1] === 'worker-list') return { workers: [remote], page: { hasMore: false } }
+    if (args[1] === 'worker-show') return { dispatch: { id: args[3], runId: RUN, taskId: 'task_paired', creatorDispatchId: null }, worker: { state: 'abandoned', stage: 'terminal_missing', lastError: RESTART_ERROR, worktreeId: 'r::/home/caca/orca/wt', updatedAt: '2026-11-30T12:00:00Z' } }
+    if (args[1] === 'task-list') return { tasks: [] }
+    return null
+  }
+  const now = Date.parse('2026-12-01T00:00:00Z')
+  // Offered neither with its remote path "there" nor "gone": the scan never gets as far as the disk check.
+  for (const exists of [() => true, () => false]) assert.deepEqual(await findLostLeads(orca, {}, new Map(), now, undefined, exists), [])
+  assert.ok(!calls.some((c) => c[1] === 'worker-show'), 'not even looked up')
+  assert.ok(!calls.some((c) => c.includes('--include-remote')), 'the scan lists this Mac\'s workers only')
+  // Nor is it ever recorded in the ledger (only a pane with a local dispatch is), so neither the ledger's candidates nor Remove worktree's dismissal by path can name it.
+  const hostRow = { id: 'remote:caca:wt', path: '/home/caca/orca/wt', branch: null, host: { id: 'runtime:env-caca', name: 'caca', stale: false }, agents: [{ paneKey: 'runtime:env-caca|p1', coordinator: 'acme', live: true, title: 'Paired lead', agentType: 'codex', orcaSession: 's1', summary: { role: 'lead' } }] } as unknown as WorkspaceRow
+  assert.equal(rememberLeads([hostRow], { attemptOf: new Map(), paneOf: new Map(), runs: [] }, {}, '2026-12-01'), null)
 })
