@@ -38,6 +38,7 @@ import { codexHomeFromAccounts, resolveCli } from './writer.ts'
 import { completeSelection, continueHandover, handoverPrompt, handoverStatus, readHandover, readHandoverContext, readOwnership, requireCoordinatorNavigation, saveHandover, transferPlan, type Handover } from './handover.ts'
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
+import { keepLeadsOpen, newKeepState } from './keep-leads-open.ts'
 import { classifyUnlinked, currentDispatch, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, leadsOfPath, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
@@ -939,6 +940,7 @@ export function resetRemoteHold(): void {
   lineage = { dispatcherOf: new Map(), paneOf: new Map() }
   splitEvidence = undefined
   lineageAt = 0
+  keptAt = 0
   lineageLoading = false
   lineageStartedAt = 0
   lineagePanes = new Set()
@@ -1031,6 +1033,27 @@ export function resetLostLeads(): void {
   firstSnapshotAt = 0
   restoredHere.clear()
   lostConversations.clear()
+}
+
+/**
+ * Keeps a lead's reopened dispatch open (src/keep-leads-open.ts): once for each lineage read, in the
+ * background, so a snapshot never waits on Orca. What it kept, and what failed and when, is remembered.
+ */
+const keepState = newKeepState()
+let keptAt = 0
+let keeping = false
+
+function keepLeadsRetained(orca: OrcaWorkerApi, ledger: LeadLedger): void {
+  if (keeping || lineageAt === 0 || lineageAt === keptAt || !lineage.attemptOf?.size) return
+  keeping = true
+  keptAt = lineageAt
+  keepLeadsOpen(lineageSeam.run ?? orcaRunner(ORCA_BIN), [...lineage.attemptOf.values()], ledger, keepState)
+    .then(({ kept, warnings }) => {
+      for (const id of kept) orca.log(`kept lead dispatch ${id} open`)
+      for (const w of warnings) orca.log(w)
+    })
+    .catch((e: Error) => orca.log(`keeping leads open failed: ${e.message}`))
+    .finally(() => (keeping = false))
 }
 
 function refreshLostLeads(orca: OrcaWorkerApi, onLoaded: () => void): void {
@@ -1356,6 +1379,7 @@ export async function snapshot(
     const leads = lineageAt > 0 ? rememberLeads(modeled, lineage, ledger, undefined, conversationOf) : null
     if (leads) try { writeLeads(leads) } catch (e) { orca.log(`saving leads failed: ${(e as Error).message}`) }
     const ledgerNow: LeadLedger = leads ?? ledger
+    keepLeadsRetained(orca, ledgerNow)
     // A lead running again in a terminal with no dispatch: marked on its row, and relinked once it is idle.
     const candidates = lineageAt > 0 ? unlinkedCandidates(liveProbes(modeled, lineage.attemptOf, conversationOf), ledgerNow, lineage.attemptOf) : []
     refreshLinkFacts(orca, onLineage, candidates)

@@ -281,6 +281,17 @@ offers **Reattach**: one click brings it back on its own conversation as a new t
 coordinator's run, leaves the earlier task as it is, and tells the coordinator that two agents now
 hold that work, to decide with you which continues.
 
+**Leads stay open.** Orca drops a lead's keep-open when it reopens that lead in a new terminal
+(mail to a lead whose terminal is gone answers `reopened` and creates a follow-up dispatch), so
+about 2 minutes after the lead reports, Orca closes the terminal. The sidebar puts it back: on each
+refresh, a live dispatch that still holds its task and belongs to a lead in `leads.json` (it is the
+lead's current dispatch there, or it follows one up, through `followUpOf`) whose terminal is not
+retained gets one `orca orchestration worker-keep-open`. A failure is logged and retried after a
+longer wait each time. It is never done for a worker that is no lead, for a dispatch a Restore,
+Relink or Reattach replaced, for a lead you dismissed, or for a follow-up of either, so an old
+session never lingers; it never undoes a retain you cleared with `worker-release` (a dispatch seen
+retained, or kept here, is left alone), and never releases, stops or closes anything.
+
 **Leads that lost their coordinator link.** An Orca dispatch is bound to one terminal process. When
 a lead's process exits and its conversation runs again in a new terminal (`claude --resume`, Resume
 on its Asleep row), it has no dispatch and cannot reach its coordinator. The sidebar recognises it
