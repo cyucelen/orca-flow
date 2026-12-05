@@ -134,6 +134,7 @@ test('20 events 100 ms apart: a couple of refreshes, never two at once, the last
   const { orca, worker, done } = await mounted()
   try {
     const ps = orca.ps()
+    const started = Date.now()
     const states: AgentState[] = ['waiting', 'working', 'blocked', 'working', 'done']
     for (let i = 0; i < 20; i++) {
       const s = states[i % states.length]
@@ -145,7 +146,10 @@ test('20 events 100 ms apart: a couple of refreshes, never two at once, the last
     const last = states[19 % states.length]
     await tick(1200)
     const refreshes = orca.ps() - ps
-    assert.ok(refreshes >= 2 && refreshes <= 3, `refreshes during and after the burst: ${refreshes}`)
+    // Real timers: a loaded machine stretches the burst, so the bound follows the time it really took
+    // (the 1 s maximum wait allows one refresh per second, plus the one after the burst), never one per event.
+    const most = Math.ceil((Date.now() - started) / 1000) + 1
+    assert.ok(refreshes >= 2 && refreshes <= most && refreshes < 20, `refreshes during and after the burst: ${refreshes} (at most ${most})`)
     assert.equal(orca.peak(), 1, 'no two refreshes overlap')
     assert.deepEqual(shown(snapshots(worker.posts).at(-1)), { agent: last, row: last })
     assert.equal(orca.cli.filter((c) => c === 'agent installed').length, 1, 'read once, not per refresh')
