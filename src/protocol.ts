@@ -52,6 +52,13 @@ export type AgentInfo = {
   coordinator: string
   /** Pane of the agent that dispatched this one, when that is not one of the user's coordinators. */
   leadPane: string | null
+  /**
+   * True while no lineage pass has landed yet and nothing but the lineage could place it: it resolved to 'you' with
+   * no live parent pane, coordinator folder, coordinator session membership or remembered owner (or it nests under
+   * an agent that is provisional). The panel holds it back for a few seconds, so it never shows under You first and
+   * then moves to its coordinator. Absent once the lineage has loaded.
+   */
+  provisional?: boolean
   /** Orca's record of the pane that started this agent (`parentPaneKey` in `orca worktree ps`). */
   parentPane: string | null
   /**
@@ -380,6 +387,8 @@ export type LostLead = {
   taskId: string
   /** The coordinator it shows under: its key, or 'you' when nothing says. */
   coordinator: string
+  /** Placed under 'you' before the first lineage pass landed: the panel holds it back like a provisional agent. */
+  provisional?: boolean
   title: string
   agentType: string | null
   /** Its workspace (Orca worktree id) and checkout path. */

@@ -37,6 +37,7 @@ import { join } from 'node:path'
 import type { Attempt, CoordinatorInfo, Lineage, Owners } from './coordinators.ts'
 import { writeJsonFile } from './coordinators.ts'
 import { leadInWorktree, samePath } from './rank.ts'
+import { mapLimit } from './pool.ts'
 import type { Capacity, LostLead, RestoreOutcome, Unlinked, WorkspaceRow } from './protocol.ts'
 
 /** Which coordinator and run each lead belongs to, and what Restore needs, recorded while it is live. */
@@ -342,6 +343,11 @@ const followUpCache = new Map<string, string | null>()
 const MAX_PAGES = 5
 /** worker-show calls per scan to find follow-ups; the cache makes later scans cheap. */
 const MAX_SHOWS = 40
+/**
+ * Runs the scan reads at once. It starts only after the first lineage pass (src/worker.ts), alongside the snapshot's
+ * own reads, so it stays small: the CLI calls in flight stay about where they were with a serial scan.
+ */
+export const LOST_SCAN_CONCURRENCY = 2
 
 /** "Codex ready", "claude": nothing a person would recognise the lead by. */
 export const genericTitle = (title: string | null | undefined, agent: string | null) =>
@@ -359,11 +365,12 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
   const runs: { id: string; coordinator_handle?: string | null }[] = (await run(['orchestration', 'run-list', '--limit', '30', '--full']))?.runs ?? []
   // What this scan saw: the worker treats it as settled only when the runs it expects are listed (lostScanSettled).
   if (seen) seen.runs = runs.map((r) => r?.id).filter((id): id is string => typeof id === 'string')
-  const found: FoundLead[] = []
   let shows = 0
   const show = async (id: string): Promise<ShownWorker | null> => (await run(['orchestration', 'worker-show', '--dispatch', id, '--full']).catch(() => null)) as ShownWorker | null
-  for (const r of runs) {
-    if (!r?.id || r.id === 'run_legacy_local') continue
+  // Each run's reads stay in order; LOST_SCAN_CONCURRENCY runs are read at once, and their leads are listed in run-list order.
+  const perRun = await mapLimit(runs, LOST_SCAN_CONCURRENCY, async (r): Promise<FoundLead[]> => {
+    const found: FoundLead[] = []
+    if (!r?.id || r.id === 'run_legacy_local') return found
     const retained: ListedWorker[] = []
     let cursor: string | undefined
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -377,7 +384,7 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
     const kept = Object.values(ledger).filter((e) => e.runId === r.id && !e.restoredAs && !e.dismissedAt && e.seen >= since && !retained.some((w) => w.dispatchId === e.dispatchId))
       .map((e): ListedWorker => ({ dispatchId: e.dispatchId, taskId: e.taskId, runId: r.id, resource: { worktreeId: e.path ? `ledger::${e.path}` : undefined } }))
     const candidates = [...new Map([...restartCandidates(retained, ledger), ...stoppedCandidates(retained, ledger), ...kept].map((w) => [w.dispatchId!, w])).values()]
-    if (!candidates.length) continue
+    if (!candidates.length) return found
     const shown = new Map<string, ShownWorker>()
     const causes = new Map<string, LostCause>()
     for (const c of candidates) {
@@ -388,7 +395,7 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
       if (s && !cause && (s.dispatch?.creatorDispatchId || s.worker?.state === 'succeeded')) lostChecked.set(c.dispatchId!, false)
       if (s && cause) { shown.set(c.dispatchId!, s); causes.set(c.dispatchId!, cause) }
     }
-    if (!shown.size) continue
+    if (!shown.size) return found
     // A follow-up is newer than the restart: on the newest page, in a lost lead's workspace, and
     // started by a later Orca runtime than the one that started the lead (`endpointId`).
     const newest: ListedWorker[] = (await run(['orchestration', 'worker-list', '--run', r.id, '--full', '--limit', '100']).catch(() => null))?.workers ?? []
@@ -411,7 +418,7 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
     }
     const continued = continuedDispatches(followUpOf)
     const lost = [...shown].filter(([id]) => !continued.has(id) && !ledger[id]?.restoredAs && !ledger[id]?.dismissedAt)
-    if (!lost.length) continue
+    if (!lost.length) return found
     const tasks: { id?: string; title?: string; status?: string; dispatchId?: string | null }[] = (await run(['orchestration', 'task-list', '--run', r.id]).catch(() => null))?.tasks ?? []
     for (const [id, s] of lost) {
       // Its worktree was removed (here, in Orca, or by `orca worktree rm`): Restore could never work, so it is not offered.
@@ -434,8 +441,9 @@ export async function findLostLeads(run: Run, ledger: LeadLedger, recovered: Map
         ...(kept?.conversation ? { conversation: kept.conversation } : {}), ...(kept?.branch ? { branch: kept.branch } : {}), runHandle: r.coordinator_handle ?? null
       })
     }
-  }
-  return found
+    return found
+  })
+  return perRun.flat()
 }
 
 /** A known worktree path that is no longer on disk. An unknown (null) path is not gone: the lead is still offered. */

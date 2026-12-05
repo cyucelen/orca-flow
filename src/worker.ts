@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { costsOf, decide, DEFAULT_CONFIG, diskFreeOf, envSamples, FALLBACK, typicalEnv, updateEnvCosts, type Pressure } from './capacity.ts'
 import { closeSessions, loadCockpit, remotePane, removeWorktree, sleepRemote } from './cockpit.ts'
-import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, deleteFolder, isCoordinatorHome, loadLineage, orcaRunner, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, updateCoordinatorSessions, writeLinearMemory, writeLook, writeOwners, writeCoordinatorSessions, type CoordinatorInfo, type Lineage } from './coordinators.ts'
+import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, OWNERS_FILE, deleteFolder, isCoordinatorHome, loadLineage, orcaRunner, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, updateCoordinatorSessions, writeLinearMemory, writeLook, writeOwners, writeCoordinatorSessions, type CoordinatorInfo, type Lineage } from './coordinators.ts'
 import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
@@ -42,6 +42,7 @@ import { keepLeadsOpen, newKeepState } from './keep-leads-open.ts'
 import { classifyUnlinked, clearUnconfirmed, currentDispatch, factOf, linkedCandidates, markUnconfirmed, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
+import { cachedRead, refreshScheduler } from './refresh-schedule.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
 import { readFootprint, readProcs, startedGroups } from './started.ts'
 import { backgroundReader } from './background.ts'
@@ -524,7 +525,7 @@ export const remoteHold: { ms: number; /** Tests: a fake clock. */ now: () => nu
   later: (fn, ms) => { const t = setTimeout(fn, ms); (t as { unref?: () => void }).unref?.(); return () => clearTimeout(t) }
 }
 /** Tests: what runs the lineage's `orca` reads (null: the real CLI) and where the coordinators are read from. */
-export const lineageSeam: { run: ReturnType<typeof orcaRunner> | null; coordinatorRoot: string; /** Called when a pass has stored its result. */ passed: (() => void) | null } = { run: null, coordinatorRoot: COORDINATOR_HOME, passed: null }
+export const lineageSeam: { run: ReturnType<typeof orcaRunner> | null; coordinatorRoot: string; /** Called when a pass has stored its result. */ passed: (() => void) | null; /** Where snapshot() reads and saves the remembered owners. */ ownersFile: string } = { run: null, coordinatorRoot: COORDINATOR_HOME, passed: null, ownersFile: OWNERS_FILE }
 
 /** Pure: the re-keyed panes of every agent on the paired hosts' rows. */
 export const remotePaneKeys = (remote: RemoteHosts | null): string[] =>
@@ -1081,11 +1082,16 @@ export function isLive(dir: string, rows = allRows): boolean {
   return rows.some((r) => r.path === dir && r.liveTerminals > 0 && r.agents.length > 0)
 }
 
-/** The last lineage loaded; refreshed in the background so a snapshot never waits on it. */
-let lineage: Lineage = { dispatcherOf: new Map(), paneOf: new Map() }
+/** The last lineage loaded; refreshed in the background so a snapshot never waits on it. `pending` until the first pass lands. */
+let lineage: Lineage = { dispatcherOf: new Map(), paneOf: new Map(), pending: true }
 let splitEvidence: SplitEvidence | undefined
 let lineageAt = 0
 let lineageLoading = false
+/**
+ * The first lineage pass has ended (landed or failed). The lost-lead scan waits for it: both read every run, and the
+ * lineage is what places the live rows, so it gets Orca's CLI first. Not reset by a forced re-read (lineageAt = 0).
+ */
+let lineageTried = false
 /** When the last completed lineage pass started (0 before the first): what a paired-host agent's first sighting is compared with. */
 let lineageStartedAt = 0
 /** When each paired-host agent pane was first seen (heldRemotePanes); entries of panes that are gone are dropped. */
@@ -1130,11 +1136,12 @@ function scheduleHoldRedraw(held: ReadonlySet<string>, onLoaded: () => void): vo
 /** Tests: forget the lineage, first sightings and the pending redraw. */
 export function resetRemoteHold(): void {
   lineageGen++
-  lineage = { dispatcherOf: new Map(), paneOf: new Map() }
+  lineage = { dispatcherOf: new Map(), paneOf: new Map(), pending: true }
   splitEvidence = undefined
   lineageAt = 0
   keptAt = 0
   lineageLoading = false
+  lineageTried = false
   lineageStartedAt = 0
   lineagePanes = new Set()
   remoteFirstSeen.clear()
@@ -1150,6 +1157,8 @@ let lineagePanes = new Set<string>()
 /** The paired hosts' poller (src/hosts.ts), made by activate; null before. */
 let hostPoller: HostPoller | null = null
 
+/** Tests: the `worktree ps` read and the CLI runner activate() uses, and the refresh timing. Null: the real CLI. */
+export const refreshSeam: { ps: (() => Promise<PsWorktree[]>) | null; run: ReturnType<typeof orcaRunner> | null; waitMs: number; maxWaitMs: number; providersMs: number } = { ps: null, run: null, waitMs: 300, maxWaitMs: 1000, providersMs: 5 * 60_000 }
 /**
  * When the poller's first `environment list` runs (hosts.json shows the last-known hosts at once) and
  * what runs its commands. Orca is busy right after a start, and a mounted test worker (gone within
@@ -1179,11 +1188,17 @@ function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string
       lineage = next
       lineageAt = remoteHold.now()
       lineageStartedAt = startedAt
+      lineageTried = true
       onLoaded()
       lineageSeam.passed?.()
     })
     .catch((e: Error) => {
-      if (splitEvidence) { splitEvidence = undefined; onLoaded() }
+      // A failed first pass still lets the lost-lead scan start (refreshLostLeads waits for one to end).
+      const first = gen === lineageGen && !lineageTried
+      if (first) lineageTried = true
+      const hadSplit = splitEvidence !== undefined
+      splitEvidence = undefined
+      if (first || hadSplit) onLoaded()
       orca.log(`coordinator lineage failed: ${e.message}`)
     })
     .finally(() => { if (gen === lineageGen) lineageLoading = false })
@@ -1288,7 +1303,8 @@ function keepLeadsRetained(orca: OrcaWorkerApi, ledger: LeadLedger): void {
 
 function refreshLostLeads(orca: OrcaWorkerApi, onLoaded: () => void): void {
   const now = lostSeam.now()
-  if (lostLoading || now - lostAt < (lostSettled ? LOST_RECHECK_MS : lostSeam.retryMs)) return
+  // Lineage first: the scan (dozens of reads) starts once the first lineage pass has ended, so it never delays it.
+  if (!lineageTried || lostLoading || now - lostAt < (lostSettled ? LOST_RECHECK_MS : lostSeam.retryMs)) return
   lostLoading = true
   const gen = lostGen
   const seen = { runs: [] as string[] }
@@ -1305,6 +1321,14 @@ function refreshLostLeads(orca: OrcaWorkerApi, onLoaded: () => void): void {
     })
     .catch((e: Error) => { if (gen === lostGen) lostAt = lostSeam.now(); orca.log(`lost leads failed: ${e.message}`) })
     .finally(() => { if (gen === lostGen) lostLoading = false })
+}
+
+/**
+ * Pure: the lost leads as the snapshot carries them. Before the first lineage pass (`pending`) a lead placed under
+ * 'you' may still belong to a coordinator the runs name, so it is marked provisional and the panel holds it back.
+ */
+export function withProvisionalLost<L extends LostLead>(leads: L[], pending: boolean): L[] {
+  return pending ? leads.map((l) => (l.coordinator === 'you' ? { ...l, provisional: true } : l)) : leads
 }
 
 /** A coordinator's name as the sidebar shows it ('you' is You). */
@@ -1612,7 +1636,7 @@ export async function snapshot(
       listed = (await orca.host.call('workspace.list').catch(() => null))?.workspaces ?? []
       for (const w of listed) if (isLocalWorkspace(w)) idByPath.set(w.path, w.id)
     }
-    const owners = readOwners()
+    const owners = readOwners(lineageSeam.ownersFile)
     const store = readStore()
     const localPs = fromPs(worktrees, store, idByPath, quietPane, openedBy)
     const routed = withRoutes(assignCoordinators(localPs, onDisk, lineage, owners), lineage.dispatchIdOf, readRoutes())
@@ -1647,7 +1671,7 @@ export async function snapshot(
     const marked = withUnlinked(modeled, unlinked)
     // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
     const remembered = rememberOwners(marked, owners)
-    if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
+    if (remembered) try { writeOwners(remembered, lineageSeam.ownersFile) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
     // A lead that runs again is relinked, not restored: its lost row goes.
     const running = new Set(candidates.map((c) => c.entry.dispatchId))
     // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
@@ -1716,16 +1740,16 @@ export async function snapshot(
     const remoteRows = withoutHeld(remoteRowsOf(owned, localPs, onDisk, lineage, owners, store.summaries, listed, linked), held)
     return {
       rows: remoteRows.length ? [...rows, ...remoteRows] : rows, source: 'cli', capacity: capacityOf(all, pressureLevel()), coordinators, ready: lineageAt > 0, ...(bots !== undefined ? { bots } : {}),
-      ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {}), ...(lostLeads.length ? { lostLeads } : {})
+      ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {}), ...(lostLeads.length ? { lostLeads: withProvisionalLost(lostLeads, lineage.pending === true) } : {})
     }
   } catch (e) {
     orca.log(`orca worktree ps failed, using workspace.list: ${(e as Error).message}`)
     // Orca's CLI is not ready (a cold start): the leads shown before, and any the scan found, stay in the tree meanwhile.
     let lostLeads: LostLeadRow[] = []
     try {
-      lostLeads = lostWhileRemoving(restartLeadsOf(withConversations(lostFound), { ledger: readLeads(), owners: readOwners(), coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown: readShown(lostSeam.shownFile), agents: [], settled: lostSettled, listedRuns: lostScan?.runs ?? [] }, restoredHere), removals.values())
+      lostLeads = lostWhileRemoving(restartLeadsOf(withConversations(lostFound), { ledger: readLeads(), owners: readOwners(lineageSeam.ownersFile), coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown: readShown(lostSeam.shownFile), agents: [], settled: lostSettled, listedRuns: lostScan?.runs ?? [] }, restoredHere), removals.values())
     } catch (err) { orca.log(`lost leads while Orca starts failed: ${(err as Error).message}`) }
-    return { rows: (await fromApi(orca)).filter((r) => !isBotRow(r)), source: 'api', capacity: null, coordinators, ...(lostLeads.length ? { lostLeads } : {}) }
+    return { rows: (await fromApi(orca)).filter((r) => !isBotRow(r)), source: 'api', capacity: null, coordinators, ...(lostLeads.length ? { lostLeads: withProvisionalLost(lostLeads, lineage.pending === true) } : {}) }
   }
 }
 
@@ -1744,6 +1768,42 @@ export function withFocus(snap: Snapshot, context: { branch: string; displayName
     rows: snap.rows.map((r) => ({ ...r, active: !r.host && focused(r.name, r.branch, r.agents) })),
     coordinators: snap.coordinators.map((c) => ({ ...c, active: focused(c.name, null, c.session ? [c.session] : []) || (!!context && c.name === context.displayName) }))
   }
+}
+
+/** What an `agent.status.changed` event says of one pane: the only fields withStatus applies. */
+export type StatusChange = { paneKey: string; state: AgentState; mainAgent?: { state: AgentState } }
+
+/**
+ * Pure: the snapshot with one agent's status as Orca just reported it, so the panel shows it at once instead of after
+ * the next CLI read (as withFocus does for focus). The next read stays the source of truth. Only what the event carries
+ * changes: that agent's state, and its row's most urgent state. Monitoring is not in the event: Orca shows it only while
+ * working, so a state other than working drops it, and working keeps what the last read said. Left to the next read
+ * (the same snapshot back): an unknown state, a pane in no local row or coordinator session (a paired host's panes are
+ * host-qualified and never match), and working with the turn itself done, which stateOf may show as done from fields
+ * the event lacks (an idle artifact watch).
+ */
+export function withStatus(snap: Snapshot, change: StatusChange): Snapshot {
+  if (!URGENCY.includes(change.state)) return snap
+  if (change.state === 'working' && change.mainAgent?.state === 'done') return snap
+  const apply = (a: AgentInfo): AgentInfo =>
+    a.paneKey !== change.paneKey || a.state === change.state ? a : { ...a, state: change.state, workingMode: change.state === 'working' ? a.workingMode : null }
+  let hit = false
+  const rows = snap.rows.map((r) => {
+    if (r.host || !r.agents.some((a) => a.paneKey === change.paneKey && a.state !== change.state)) return r
+    hit = true
+    const agents = r.agents.map(apply)
+    return { ...r, agents, state: URGENCY.find((s) => agents.some((a) => a.state === s)) ?? r.state }
+  })
+  const coordinators = snap.coordinators.map((c) => {
+    const session = c.session && apply(c.session)
+    const members = c.members?.map((m) => (m.agent && apply(m.agent) !== m.agent ? { ...m, agent: apply(m.agent) } : m))
+    const sessionPanes = c.sessionPanes?.map(apply)
+    const same = <X>(a: X[] | undefined, b: X[] | undefined) => (a ?? []).every((x, i) => x === b![i])
+    if (session === c.session && same(members, c.members) && same(sessionPanes, c.sessionPanes)) return c
+    hit = true
+    return { ...c, session, ...(members ? { members } : {}), ...(sessionPanes ? { sessionPanes } : {}) }
+  })
+  return hit ? { ...snap, rows, coordinators } : snap
 }
 
 /** A pane tree inside one tab, and tab groups split side by side, as `orca terminal list --include-visual-layouts` gives them. */
@@ -1920,9 +1980,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  let timer: ReturnType<typeof setTimeout> | null = null
-  disposers.push(() => timer && clearTimeout(timer))
-  // Agent events arrive in bursts; one snapshot per burst is enough.
   let latest: Snapshot | null = null
   // The panel's update button reads the update state from every snapshot it gets.
   let updateState: UpdateState = { kind: 'none' }
@@ -1933,7 +1990,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   let installedAgents: string[] | null = null
   let firstProviders: Snapshot['coordinatorProviders'] = null
   const shared = (snap: Snapshot): Snapshot => ({ ...snap, update: updateState, summaryFailure: writer.lastFailure(), focusedPanes: focus, handoverProviders, coordinatorProviders: firstProviders })
-  const run = orcaRunner(ORCA_BIN)
+  const run = refreshSeam.run ?? orcaRunner(ORCA_BIN)
+  // `orca agent installed` changes only when the person installs or removes an agent CLI: read once, then at most every
+  // few minutes, and again after a Settings save and before a coordinator's first launch (freshSession).
+  const installedProviders = cachedRead(() => readInstalledProviders(run), refreshSeam.providersMs)
   // The selected Codex account's home, looked up every 5 minutes (the installed copy then puts back
   // our hooks in ~/.codex/hooks.json if they went missing); readiness is read from files on every snapshot.
   let codexHome: string | null = null
@@ -2011,14 +2071,24 @@ export default function activate(orca: OrcaWorkerApi): void {
   pairedOn = hostsOn(readSettings(DATA_DIR).settings.features)
   syncAutomations(automationsOn(readSettings(DATA_DIR).settings.features))
   let localVersion: string | null | undefined
+  // Orca's status events since the read a refresh draws: applied over it (withStatus), so a read that began before an
+  // event never draws the old state again. Dropped once a read that began after them lands.
+  let statusSeq = 0
+  const statusSince = new Map<string, { seq: number; change: StatusChange }>()
   // Full snapshots also catch missing/stale summaries, with bounded retries below.
-  const refresh = async (): Promise<Snapshot> => {
+  const refreshOnce = async (): Promise<Snapshot> => {
     // When the coordinator lineage finishes loading, draw again with it.
     const features = readSettings(DATA_DIR).settings.features
     features.hosts = hostsOn(features)
     features.automations = automationsOn(features)
     pairedOn = features.hosts
-    const [snap, front, installed] = await Promise.all([snapshot(orca, runPs, () => void refresh(), features.bots, () => (features.hosts ? hostPoller?.view() ?? null : null)), readFocus(run), readInstalledProviders(run)])
+    const readFrom = statusSeq
+    const [read, front, installed] = await Promise.all([snapshot(orca, refreshSeam.ps ?? runPs, () => void refresh(), features.bots, () => (features.hosts ? hostPoller?.view() ?? null : null)), readFocus(run), installedProviders.get()])
+    let snap = read
+    if (snap.source === 'cli') for (const [pane, s] of statusSince) {
+      if (s.seq <= readFrom) statusSince.delete(pane)
+      else snap = withStatus(snap, s.change)
+    }
     syncHosts(features.hosts)
     syncAutomations(features.automations)
     snap.features = { goals: features.goals, linear: features.linear, tokenSpeed: features.tokenSpeed, hosts: features.hosts, automations: features.automations }
@@ -2045,6 +2115,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (latest.source === 'cli') void captureResumeIds()
     return shared(latest)
   }
+  // One refresh at a time: one asked for while one runs is the single one after it. Agent events arrive in bursts:
+  // refreshSoon waits for a pause (300 ms), but never more than a second, so a steady stream still refreshes.
+  const schedule = refreshScheduler(refreshOnce, { waitMs: refreshSeam.waitMs, maxWaitMs: refreshSeam.maxWaitMs, onError: (e) => orca.log(`refresh failed: ${(e as Error).message}`) })
+  disposers.push(() => schedule.dispose())
+  const refresh = () => schedule.now()
+  const refreshSoon = () => schedule.soon()
   // Goals: one file each under DATA_DIR/goals. An agent's `orca-flow goal` and the panel's edits change them; the
   // panel gets the list (with the live agents on each goal) on open, after its own edit, and whenever a file changes.
   // Goals match rows by path and pane: this machine's only (a paired host may have the same path).
@@ -2122,14 +2198,6 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('goals.reopen', (input) => tabAction({ action: 'reopen', id: String(input?.id ?? '') }))
   orca.panels.handle('goals.restore', (input) => tabAction({ action: 'restore', id: String(input?.id ?? ''), ...(typeof input?.doneAt === 'number' ? { doneAt: input.doneAt } : {}), ...(typeof input?.proposedBy === 'string' ? { proposedBy: input.proposedBy } : {}) }))
   orca.panels.handle('goals.openCompleted', () => openStubTab(orca, 'Completed goals', ensureGoalsStub, GOALS_PATH))
-  const refreshSoon = () => {
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(() => {
-      timer = null
-      void refresh()
-    }, 300)
-  }
-
   orca.panels.handle('sidebar.list', () => refresh())
 
   // "Reload skills": the targets are checked again against the latest snapshot, then written as one
@@ -2387,6 +2455,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     // is always adopted, even if that harness has since been disabled in Settings.
     const view = latest?.coordinators.find((x) => x.key === c.key)
     if (!c.sessions?.members.length && !launches.has(c.key) && !(view && sessionChoices(view, allRows).length)) {
+      // Checked against what Orca has enabled now, not the cached list the picker drew from.
+      installedProviders.invalidate()
       const verified = await refresh()
       const choice = firstProvider(verified.coordinatorProviders ?? null, agent)
       if (choice.kind !== 'start') return { ok: false, error: choice.error }
@@ -3045,7 +3115,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const read = readSettings(DATA_DIR)
     models.refresh(fresh ? AVAIL_OPEN_MS : AVAIL_MAX_MS)
     const avail = models.cached()
-    if (!installedAgents) installedAgents = (await readInstalledProviders(run))?.map((a) => a.id) ?? null
+    if (!installedAgents) installedAgents = (await installedProviders.get())?.map((a) => a.id) ?? null
     const health = writer.health()
     const writers: WriterStatus[] = WRITER_PROVIDERS.map((provider) => {
       const h = health.find((x) => x.provider === provider)
@@ -3061,6 +3131,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } catch (e) {
       return { ok: false, error: (e as Error).message, state: await settingsState() }
     }
+    installedProviders.invalidate()
     refreshSoon()
     return { ok: true, state: await settingsState() }
   })
@@ -3122,8 +3193,19 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Orca may stop an idle worker, and the watcher with it. An agent's summary lands ~10 s after
   // its turn ends, so look again then.
+  // Its exact status shows at once (withStatus); the refresh after it brings the rest and stays the source of truth.
   orca.events.on('agent.status.changed', (event) => {
     summarizer.onStatus(event)
+    const change: StatusChange = { paneKey: event.paneKey, state: event.state, ...(event.mainAgent ? { mainAgent: { state: event.mainAgent.state } } : {}) }
+    statusSince.set(event.paneKey, { seq: ++statusSeq, change })
+    if (latest) {
+      const next = withStatus(latest, change)
+      if (next !== latest) {
+        latest = next
+        orca.panels.post('sidebar.changed', shared(latest))
+        void orca.host.call('statusBar.update', statusOf(latest)).catch((e: Error) => orca.log(`statusBar.update failed: ${e.message}`))
+      }
+    }
     refreshSoon()
     const later = setTimeout(refreshSoon, 15_000)
     disposers.push(() => clearTimeout(later))

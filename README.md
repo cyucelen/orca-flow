@@ -642,6 +642,10 @@ your Claude profile's `skills` folder, the hooks that run `stop-check.mjs`, `pro
   auto-title update that refuses user-named conversations, or apply the writer fallback inside
   the host's own conversation-name generator.
 - Free memory refreshes every 15 seconds, and what each project's dev servers cost every 5 minutes.
+- An agent's status shows the moment Orca reports it (only the state Orca's event carries); the rest
+  of the panel follows from a full read within about a second, one read at a time, even while
+  events keep arriving. Which agent CLIs are installed is read every 5 minutes, after a Settings
+  save and before a coordinator's first launch.
 
 ## Develop
 

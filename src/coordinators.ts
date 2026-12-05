@@ -12,6 +12,7 @@ import type { Coordinator, CoordinatorSessions, LinearSent, Look, WorkspaceRow }
 
 import { conversationRows, memberRows, terminalPane, unambiguousSession, validSessions } from './coordinator-sessions.ts'
 import { bootstrapCoordinator } from './coordinator-bootstrap.ts'
+import { mapLimit } from './pool.ts'
 import { hostIdOf, hostKey, LOCAL_HOST } from '../skills/orca-flow/scripts/hosts.mjs'
 
 export const COORDINATOR_HOME = join(homedir(), 'orca', 'coordinators')
@@ -97,6 +98,11 @@ export type Lineage = {
   hostDispatchOf?: Map<string, { dispatcher: string; state: 'open' | 'settled' }>
   /** worker pane -> that dispatch's run and task, and whether it was kept open (a lead): what the lead ledger records (src/lost-leads.ts) */
   attemptOf?: Map<string, Attempt>
+  /**
+   * No lineage pass has landed yet (the worker's empty start value): an agent only the runs could place is marked
+   * `provisional` by assignCoordinators instead of being taken as one of your own chats.
+   */
+  pending?: boolean
 }
 
 /**
@@ -162,35 +168,57 @@ export function assignCoordinators(rows: WorkspaceRow[], coordinators: Coordinat
     const lead = owner.leadSession ? (paneOfSession.get(owner.leadSession) ?? (agentPanes.has(owner.leadSession) ? owner.leadSession : null)) : null
     return { coordinator: owner.coordinator, leadPane: lead && lead !== pane && coordinatorByPane.get(lead) !== owner.coordinator ? lead : null }
   }
-  const coordinatorOfPane = (pane: string, depth = 0): { coordinator: string; leadPane: string | null } => {
+  // `provisional`: only while the lineage is pending, for a 'you' that nothing but the runs could still change.
+  type Placement = { coordinator: string; leadPane: string | null; provisional?: true }
+  const pending = lineage.pending === true
+  const coordinatorOfPane = (pane: string, depth = 0): Placement => {
     const live = liveCoordinatorOfPane(pane, depth)
     const found = live.coordinator === 'you' ? (remembered(pane) ?? live) : live
     // An agent in a coordinator's folder works for that coordinator, nested under a lead of its own if it has one.
     const folder = folderOf.get(pane)
     return folder && found.coordinator !== folder ? { coordinator: folder, leadPane: null } : found
   }
-  const liveCoordinatorOfPane = (pane: string, depth: number): { coordinator: string; leadPane: string | null } => {
+  const liveCoordinatorOfPane = (pane: string, depth: number): Placement => {
     const parent = parentOf.get(pane)
     // A parent pane that is no longer open (a coordinator that slept) says nothing; use the runs.
     if (parent && agentPanes.has(parent) && depth <= 4) {
       const coordinator = coordinatorByPane.get(parent)
       if (coordinator) return { coordinator, leadPane: null }
-      return { coordinator: coordinatorOfPane(parent, depth + 1).coordinator, leadPane: parent }
+      const above = coordinatorOfPane(parent, depth + 1)
+      // Nested under a parent that is itself still unplaced: it moves with that parent, so it waits with it.
+      return { coordinator: above.coordinator, leadPane: parent, ...(above.provisional ? { provisional: true as const } : {}) }
     }
     const dispatcher = lineage.dispatcherOf.get(pane)
-    if (!dispatcher || depth > 4) return { coordinator: 'you', leadPane: null }
+    // A coordinator's own session is placed by its membership, never by the runs.
+    if (!dispatcher || depth > 4) return { coordinator: 'you', leadPane: null, ...(pending && !coordinatorByPane.has(pane) ? { provisional: true as const } : {}) }
     const coordinator = coordinatorByTerminal.get(dispatcher)
     if (coordinator) return { coordinator, leadPane: null }
     const leadPane = lineage.paneOf.get(dispatcher) ?? null
     return { coordinator: leadPane ? coordinatorOfPane(leadPane, depth + 1).coordinator : 'you', leadPane }
   }
   const terminalOf = new Map([...lineage.paneOf].map(([handle, pane]) => [pane, handle]))
-  return rows.map((row) => ({
+  const placed = rows.map((row) => ({
     ...row,
     // Titles stay as Orca and the summary give them (summary, then Orca's conversation name, then its
     // task title): a worker the user talks to directly drifts from the last task it was handed.
     agents: row.agents.map((a) => ({ ...a, ...coordinatorOfPane(a.paneKey), terminal: terminalOf.get(a.paneKey) ?? null, dispatch: lineage.dispatchOf?.get(a.paneKey) ?? null }))
   }))
+  return pending ? withProvisionalLeads(placed) : placed
+}
+
+/**
+ * Pure: an agent nested (leadPane) under a provisional agent is provisional too, however it was placed itself, so a
+ * held-back lead never leaves its team drawn as roots that jump under it a moment later.
+ */
+function withProvisionalLeads(rows: WorkspaceRow[]): WorkspaceRow[] {
+  const agents = rows.flatMap((r) => r.agents)
+  const held = new Set(agents.filter((a) => a.provisional).map((a) => a.paneKey))
+  if (!held.size) return rows
+  for (let grew = true; grew;) {
+    grew = false
+    for (const a of agents) if (!held.has(a.paneKey) && a.leadPane && held.has(a.leadPane)) { held.add(a.paneKey); grew = true }
+  }
+  return rows.map((row) => row.agents.some((a) => held.has(a.paneKey) && !a.provisional) ? { ...row, agents: row.agents.map((a) => held.has(a.paneKey) ? { ...a, provisional: true } : a) } : row)
 }
 
 // ---------- remembered owners ----------
@@ -289,8 +317,74 @@ export function orcaRunner(bin: string): Run {
 /** A run whose workers have all ended is checked again only after a while, in case it gets new ones. */
 const quietRuns = new Map<string, number>()
 const QUIET_RECHECK_MS = 5 * 60_000
-/** Where a closed terminal ran never changes, so it is looked up once. */
+/** Where a closed terminal ran never changes, so it is looked up once per worker (null: no folder known). */
 const dirOfClosed = new Map<string, string | null>()
+/** The handles in dirOfClosed whose answer is Orca's final one (TERMINAL_DIRS_FILE keeps only these). */
+const dirSettled = new Set<string>()
+/**
+ * Where closed terminals ran, kept across worker starts (`{ handle: folder | null }`), so a cold start does not ask
+ * Orca again for each closed coordinator terminal (one `terminal show` process each, before the first lineage lands).
+ * Only Orca's final answers are kept: the folder its record names, or null when the record names none or Orca no
+ * longer knows the handle (`terminal_handle_stale`). A timeout or any other failure is asked again by the next worker.
+ */
+export const TERMINAL_DIRS_FILE = join(homedir(), '.orca-flow', 'terminal-dirs.json')
+/** Tests: where the closed terminals' folders are kept. */
+export const lineageFiles: { terminalDirs: string } = { terminalDirs: TERMINAL_DIRS_FILE }
+/** The file dirOfClosed was last filled from; read once per worker (and again when tests point elsewhere). */
+let terminalDirsFrom: string | null = null
+/** CLI reads a lineage pass runs at once: each is a process on a busy machine. */
+export const LINEAGE_CONCURRENCY = 4
+/**
+ * Pages of a run's workers read per pass. Orca lists 100 a page, newest first, so a long run's earliest workers (a
+ * lead it started first and still runs) are on a later page; without them that lead would lose its coordinator.
+ */
+const LINEAGE_PAGES = 10
+
+/** The saved closed-terminal folders (null: Orca's record names none), or nothing for a missing, unreadable or malformed file; malformed entries are skipped. */
+export function readTerminalDirs(path = lineageFiles.terminalDirs): Map<string, string | null> {
+  const data = readJson<unknown>(path)
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return new Map()
+  return new Map(Object.entries(data as Record<string, unknown>).filter((e): e is [string, string | null] => e[0].length > 0 && (e[1] === null || (typeof e[1] === 'string' && e[1].length > 0))))
+}
+
+function loadTerminalDirs(): void {
+  const path = lineageFiles.terminalDirs
+  if (terminalDirsFrom === path) return
+  terminalDirsFrom = path
+  for (const [handle, dir] of readTerminalDirs(path)) if (!dirSettled.has(handle)) { dirOfClosed.set(handle, dir); dirSettled.add(handle) }
+}
+
+/** Saves the final answers for the handles some listed run still names (older ones are dropped); a failed write only costs the next start its reads. */
+function saveTerminalDirs(handles: Set<string>): void {
+  const keep = Object.fromEntries([...dirSettled].filter((h) => handles.has(h)).sort().map((h) => [h, dirOfClosed.get(h) ?? null]))
+  try { writeJsonFile(lineageFiles.terminalDirs, keep) } catch {}
+}
+
+/** Tests: forget the closed terminals' folders and the quiet runs, as a fresh worker starts. */
+export function resetLineageCache(): void {
+  dirOfClosed.clear()
+  dirSettled.clear()
+  quietRuns.clear()
+  terminalDirsFrom = null
+}
+
+/**
+ * Every page of a run's workers (`worker-list --run <id> --full`), as one listing: Orca lists 100 a page, newest first,
+ * so a long run's earliest workers (a lead it started first and still runs) are on a later page. A failed first page:
+ * null (the run is skipped this pass). A failed later page: the pages read so far stand.
+ */
+async function listAllWorkers(run: Run, runId: string, includeRemote: boolean): Promise<{ workers: any[] } | null> {
+  const workers: any[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < LINEAGE_PAGES; page++) {
+    const listed = await run(['orchestration', 'worker-list', '--run', runId, '--full', ...(includeRemote ? ['--include-remote'] : []), ...(cursor ? ['--cursor', cursor] : [])]).catch(() => null)
+    if (!listed) { if (page === 0) return null; break }
+    workers.push(...(listed.workers ?? []))
+    cursor = listed.page?.hasMore && typeof listed.page.nextCursor === 'string' ? listed.page.nextCursor : undefined
+    if (!cursor) break
+  }
+  return { workers }
+}
 
 /** The folder a terminal ran in, from Orca's record of it (kept after the terminal closes). */
 export function dirOfTerminalRecord(t: { worktreePath?: string; worktreeId?: string } | null | undefined): string | null {
@@ -299,8 +393,8 @@ export function dirOfTerminalRecord(t: { worktreePath?: string; worktreeId?: str
 
 /**
  * Every recent run with live workers: which terminal coordinates it and which panes it dispatched.
- * `worker-list` alone only shows the caller's own run, so each run is listed by id, one at a time
- * (each call is a process). A coordinator that slept left its runs on its closed terminal; Orca
+ * `worker-list` alone only shows the caller's own run, so each run is listed by id, every page of it
+ * (each call is a process, so a few runs at a time: LINEAGE_CONCURRENCY). A coordinator that slept left its runs on its closed terminal; Orca
  * still knows which folder that terminal ran in.
  *
  * The full listing says which task started each worker (`projection.parent`). When that task's
@@ -380,10 +474,13 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
   const hostDispatchOf = new Map<string, { dispatcher: string; state: 'open' | 'settled' }>()
   const attemptOf = new Map<string, Attempt>()
   const coordinating = new Set<string>()
-  for (const r of runs.runs ?? []) {
-    const handle: string | null = r.coordinator_handle
-    if (!handle || (!force && now - (quietRuns.get(r.id) ?? -Infinity) < QUIET_RECHECK_MS)) continue
-    const listed = await run(['orchestration', 'worker-list', '--run', r.id, '--full', ...(opts.includeRemote ? ['--include-remote'] : [])]).catch(() => null)
+  // Every page of each run's workers is read a few runs at a time (LINEAGE_CONCURRENCY); the runs are then applied
+  // below one after another, in run-list order, exactly as when each was read in turn.
+  const wanted = ((runs.runs ?? []) as any[]).filter((r) => r.coordinator_handle && (force || now - (quietRuns.get(r.id) ?? -Infinity) >= QUIET_RECHECK_MS))
+  const listedOf = new Map(await mapLimit(wanted, LINEAGE_CONCURRENCY, async (r: any) => [r.id, await listAllWorkers(run, r.id, opts.includeRemote === true)] as const))
+  for (const r of wanted) {
+    const handle: string = r.coordinator_handle
+    const listed = listedOf.get(r.id)
     if (!listed) continue
     // The full record names fields differently from the concise one: read both.
     type Row = { terminal: any; state: any; terminalState: any; taskId: any; dispatchId: any; parentTask: any; remote: boolean; remotePane: string | null; hostPane: string | null; keptOpen: boolean; keepable: boolean }
@@ -441,13 +538,20 @@ export async function loadLineage(run: Run, now = Date.now(), force = false, opt
     }
   }
 
+  // The folder each closed coordinator terminal ran in: saved ones first, then Orca, a few at a time.
+  loadTerminalDirs()
+  const closed = [...coordinating].filter((handle) => !paneOf.has(handle))
+  const learned = (await mapLimit(closed.filter((handle) => !dirOfClosed.has(handle)), LINEAGE_CONCURRENCY, async (handle) => {
+    // Orca's record, or its word that the handle is gone for good: both final. Anything else is asked again next worker.
+    let final = true
+    const shown = await run(['terminal', 'show', '--terminal', handle]).catch((e: { code?: unknown }) => { final = e?.code === 'terminal_handle_stale'; return null })
+    dirOfClosed.set(handle, dirOfTerminalRecord(shown?.terminal))
+    if (final) dirSettled.add(handle)
+    return final
+  })).some(Boolean)
+  if (learned) saveTerminalDirs(new Set(((runs.runs ?? []) as any[]).map((r) => r.coordinator_handle).filter((h): h is string => typeof h === 'string')))
   const dirOfTerminal = new Map<string, string>()
-  for (const handle of coordinating) {
-    if (paneOf.has(handle)) continue
-    if (!dirOfClosed.has(handle)) {
-      const shown = await run(['terminal', 'show', '--terminal', handle]).catch(() => null)
-      dirOfClosed.set(handle, dirOfTerminalRecord(shown?.terminal))
-    }
+  for (const handle of closed) {
     const dir = dirOfClosed.get(handle)
     if (dir) dirOfTerminal.set(handle, dir)
   }
