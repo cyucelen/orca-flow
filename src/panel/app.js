@@ -1490,7 +1490,7 @@ function goalToast(text        )       {
   clearTimeout(toastTimer)
   toastEl.innerHTML = `<span class="t">${esc(text)}</span>`
   toastEl.hidden = false
-  toastTimer = setTimeout(hideToast, 6000)
+  toastTimer = setTimeout(hideToast, Math.min(15_000, Math.max(6000, text.length * 70))) // a long sentence stays long enough to read
 }
 
 /** "Completed ›": the Completed goals tab opens (or comes forward) in the focused workspace. */

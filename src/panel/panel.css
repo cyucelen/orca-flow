@@ -620,6 +620,8 @@ button.item.coord { padding: 5px 6px; }
   background: var(--orca-popover, #1c1c20); color: var(--orca-popover-foreground, var(--ink)); border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); box-shadow: 0 10px 24px -14px rgba(0, 0, 0, .75); }
 .toast .twarn { color: var(--warn); font-size: 11px; white-space: nowrap; }
 .toast .act { margin-left: 0; white-space: nowrap; }
+/* The generic .t is one clipped line; a toast carries a sentence (why a click did nothing, and where to go), so it wraps. */
+.toast .t { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }
 /* Display options: the button left of the switch (a dot when anything differs from the default),
    groups as foldable sub-headers, a chip that clears a project filter, and the popover. */
 .icon.ldisplay { position: relative; width: 24px; height: 24px; }
