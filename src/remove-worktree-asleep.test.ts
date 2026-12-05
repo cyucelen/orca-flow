@@ -6,7 +6,9 @@ import { assert, test } from 'orca/testing'
 import { findLostLeads, leadsOfWorktree, markDismissed, type LeadLedger } from './lost-leads.ts'
 import { COORDINATORS, LIVE, NEWEST, NOW, OWNERS, RETAINED, RUNS, SHOWN, TASKS } from './lost-leads-fixture.ts'
 import { leadInWorktree, pathOfWorktreeId, samePath, worktreeRowOf } from './rank.ts'
-import { emptyUi, failedStatus, lostMenuPlan, removalFollowers, render } from './view.ts'
+import { emptyUi as closedUi, failedStatus, lostMenuPlan, removalFollowers, render } from './view.ts'
+/** These tests read sleeping coordinators' rows, so their UI keeps the "Sleeping coordinators" line open. */
+const emptyUi = () => ({ ...closedUi(), sleepingOpen: true })
 import { lostLeadsOf, lostWhileRemoving, withRemoving, type Removal } from './worker.ts'
 import type { AgentInfo, LostLead, Snapshot, WorkspaceRow } from './protocol.ts'
 

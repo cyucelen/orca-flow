@@ -22,7 +22,7 @@ import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
 import { associateSession, chooseSession, conversationRows, currentRecipient, deliverCurrent, deliveryBlock, DeliveryUncertainError, exclusive, memberAgent, memberFrom, memberOf, memberRows, readMemberHistory, reconcileSessions, resumeExactMember, selectCurrent, sessionChoices, verifyConversation, wakeCoordinator, bindLaunched, launchedAgent, launchedTerminal, launchOnce, settlePending, terminalPane, resumeIdFor, withResumeId, conversationSaved, parseProcs, programRuns, providerMessage, askKey, resumeExact, ResumeRefusedError, ResumeRunningError, ResumeUnverifiedError, type Launch, type ListedAgent, type ResumeIo, type TerminalRecord } from './coordinator-sessions.ts'
-import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, finishedAgents, freeLooks, localRows, NO_RESUME_ID, runSession, showable, type ChatTarget } from './view.ts'
+import { askingRows, asleep, CHAT_KEYS, chatTargets, FOLDED_KEY, SLEEPING_OPEN_KEY, finishedAgents, freeLooks, localRows, NO_RESUME_ID, runSession, showable, type ChatTarget } from './view.ts'
 import type { AgentInfo, AgentState, AgentSummary, Bot, Capacity, Coordinator, HostView, LinearData, LostLead, Priority, RestoreOutcome, SettingsState, Snapshot, WakeOutcome, WorkspaceRow, WorkstreamCard, CoordinatorSessions, AnalyticsView, AnalyticsWindow } from './protocol.ts'
 import { claimsAsk, leadAgent, leadInWorktree, nextTarget } from './rank.ts'
 import { createWriter } from './writer.ts'
@@ -3010,7 +3010,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   for (let n = 1; n <= CHAT_KEYS; n++)
     orca.commands.register(`chat.${n}`, async () => {
       const folded = await orca.storage.get(FOLDED_KEY).catch(() => null)
-      const targets = chatTargets(latest ?? (await refresh()), new Set(Array.isArray(folded) ? folded.map(String) : []))
+      const sleepingOpen = await orca.storage.get(SLEEPING_OPEN_KEY).catch(() => null)
+      const targets = chatTargets(latest ?? (await refresh()), new Set(Array.isArray(folded) ? folded.map(String) : []), sleepingOpen === true)
       return openNthChat(targets, n, { coordinator: openCoordinator, chat: openChat })
     })
 

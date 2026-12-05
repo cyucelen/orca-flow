@@ -1195,13 +1195,15 @@ html.light { --c3: #eda100; --c4: #e87ba4; --c5: #008300; }
 .autos { display: grid; gap: 1px; }
 .coordinator > .autos .item { width: calc(100% + var(--edge)); margin-inline: calc(-1 * var(--edge)) 0; padding-left: calc(var(--X1) - 9.355px); }
 .coordinator > .autos .item.indent { padding-left: calc(var(--X2) - 9.355px); }
-.autosum { gap: 6px; }
+.autosum, .sleepsum { gap: 6px; }
 .achev, .aclockicon { display: inline-flex; flex: none; }
 .achev svg { width: 10px; height: 10px; color: var(--faint); transition: transform .15s; }
-.autosum[aria-expanded="true"] .achev svg { transform: rotate(90deg); }
+.autosum[aria-expanded="true"] .achev svg, .sleepsum[aria-expanded="true"] .achev svg { transform: rotate(90deg); }
 .aclockicon svg { width: 14px; height: 14px; color: var(--muted); }
-.autosum .t b { font-weight: 600; }
-.autosum .t .muted { margin-left: 3px; font-size: 12px; }
+.autosum .t b, .sleepsum .t b { font-weight: 600; }
+.autosum .t .muted, .sleepsum .t .muted { margin-left: 3px; font-size: 12px; }
+/* The "Sleeping coordinators" line (view.ts sleepingSplit): the Automations disclosure's look, closed by default. */
+.sleepsum { width: 100%; }
 .acount { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 11px; }
 .acount svg { width: 11px; height: 11px; }
 .acount.bad { color: var(--danger); }

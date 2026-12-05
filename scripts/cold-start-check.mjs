@@ -128,7 +128,7 @@ const bridge = (state) => `<script>
   const errors = window.__coldStartErrors = [];
   window.addEventListener('error', (e) => errors.push(String(e.message || e.error)), true);
   window.addEventListener('unhandledrejection', (e) => errors.push('rejection: ' + (e.reason?.message || e.reason)));
-  const stored = {};
+  const stored = { 'sleeping-open': true }; // the saved coordinators are asleep: read them with the "Sleeping coordinators" line open
   window.orca = {
     plugin: {
       request: async (name, input) => {

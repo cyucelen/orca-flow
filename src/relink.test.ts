@@ -12,7 +12,9 @@ import {
 } from './lost-leads.ts'
 import { conversationOfAgent, liveProbes, withUnlinked } from './worker.ts'
 import { buildsOf, currentDispatch as umbrellaCurrentDispatch, emptyUmbrellas, link, linkOf, liveLeadOf } from './umbrella.ts'
-import { emptyUi, lostMenuPlan, lostTip, reattachMenuHead, render, unlinkedMark } from './view.ts'
+import { emptyUi as closedUi, lostMenuPlan, lostTip, reattachMenuHead, render, unlinkedMark } from './view.ts'
+/** These tests read sleeping coordinators' rows, so their UI keeps the "Sleeping coordinators" line open. */
+const emptyUi = () => ({ ...closedUi(), sleepingOpen: true })
 import type { AgentInfo, LostLead, Snapshot, WorkspaceRow } from './protocol.ts'
 
 const TODAY = '2026-11-30'

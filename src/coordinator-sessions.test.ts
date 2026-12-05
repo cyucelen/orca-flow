@@ -3,7 +3,9 @@ import { associateSession, askKey, resumeExactMember, bindLaunched, resumeIdFor,
 import { assignCoordinators, coordinatorSession, readCoordinators, scaffoldCoordinator, updateCoordinatorSessions, writeCoordinatorSessions } from './coordinators.ts'
 import { closedMemberTerminal, foldCoordinatorFolders, fromPs, livePanes, openAgent, openNthChat, resumeFolderConversation, statusOf, summaryAgents } from './worker.ts'
 import { nextTarget } from './rank.ts'
-import { askingRows, asleep, asleepMenuHead, NO_RESUME_MENU, character, chatTargets, colorOf, emptyUi, finishedAgents, NO_RESUME_ID, render, upNextOrder, wakeView } from './view.ts'
+import { askingRows, asleep, asleepMenuHead, NO_RESUME_MENU, character, chatTargets, colorOf, emptyUi as closedUi, finishedAgents, NO_RESUME_ID, render, upNextOrder, wakeView } from './view.ts'
+/** These tests read sleeping coordinators' rows, so their UI keeps the "Sleeping coordinators" line open. */
+const emptyUi = () => ({ ...closedUi(), sleepingOpen: true })
 import { closeSessions } from './cockpit.ts'
 import type { AgentSummary, AskType, Coordinator, CoordinatorSessions } from './protocol.ts'
 import { readFileSync } from 'node:fs'
@@ -1422,7 +1424,7 @@ test('a closed folder conversation is one asleep row with the exact resume id; t
 test('an Asleep row offers no Sleep: not in Sleep all, not among the chat shortcuts, not in its menu', () => {
   const { visible, coordinators } = odin()
   assert.deepEqual(finishedAgents(visible), [])
-  assert.deepEqual(chatTargets({ rows: visible, coordinators }).map((t) => t.key), ['coordinator:ayn-odin'])
+  assert.deepEqual(chatTargets({ rows: visible, coordinators }, new Set(), true).map((t) => t.key), ['coordinator:ayn-odin'])
   const app = readFileSync(new URL('./panel/app.ts', import.meta.url).pathname, 'utf8')
   assert.match(app, /if \(!asleep\(row\)\) items\.push\(\{ label: 'Sleep'/)
   // The live member's own folder row would have been finished and sleepable; a live folder agent still is.
@@ -1514,7 +1516,7 @@ function folderLeads(panes: { pane: string; title: string; live: boolean | undef
   const coordinators: Coordinator[] = [{ ...c }]
   const visible = foldCoordinatorFolders(assignCoordinators(rows, [c], { paneOf: new Map(), dispatcherOf: new Map() }), coordinators, [ODIN])
   const snap = { rows: visible, coordinators, source: 'cli' as const, capacity: null }
-  return { visible, coordinators, snap, html: render(snap, emptyUi()).main, targets: chatTargets(snap).map((t) => t.key) }
+  return { visible, coordinators, snap, html: render(snap, emptyUi()).main, targets: chatTargets(snap, new Set(), true).map((t) => t.key) }
 }
 
 test('a coordinator folder shows its live lead; its closed lead has no row and no chat number', () => {

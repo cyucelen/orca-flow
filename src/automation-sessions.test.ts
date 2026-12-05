@@ -10,7 +10,9 @@ import { askKey } from './coordinator-sessions.ts'
 import { createAutomationsPoller, mergePaneRuns, parseSaved, viewsOf, type AutomationOwner } from './automations.ts'
 import type { HostTarget } from './hosts.ts'
 import type { AgentInfo, AutomationView, Coordinator, Snapshot, WorkspaceRow } from './protocol.ts'
-import { attachedLookup, chatTargets, emptyUi, render, runSession, upNextOrder, type UiState } from './view.ts'
+import { attachedLookup, chatTargets, emptyUi as closedUi, render, runSession, upNextOrder, type UiState } from './view.ts'
+/** These tests read sleeping coordinators' rows, so their UI keeps the "Sleeping coordinators" line open. */
+const emptyUi = () => ({ ...closedUi(), sleepingOpen: true })
 
 const NOW = new Date(2026, 10, 28, 8).getTime()
 const CACA = { id: 'runtime:env-caca', name: 'caca' }

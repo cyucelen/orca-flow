@@ -25,6 +25,8 @@ export type UiState = {
   /** Coordinator groups folded away, and the Linear section's opened folds (its more rows and hidden states). */
   folded: Set<string>
   unfolded: Set<string>
+  /** The "Sleeping coordinators" line is open (kept in plugin storage under SLEEPING_OPEN_KEY); closed by default. */
+  sleepingOpen: boolean
   query: string
   now: number
   /** The opened cockpit: its stats ('loading' while Orca's memory report runs), the action awaiting
@@ -66,7 +68,7 @@ export type UiState = {
 }
 
 export const emptyUi = (): UiState => ({
-  opened: new Set(), closed: new Set(), folded: new Set(), unfolded: new Set(), query: '', now: Date.now(),
+  opened: new Set(), closed: new Set(), folded: new Set(), unfolded: new Set(), sleepingOpen: false, query: '', now: Date.now(),
   cockpitOpen: false, stats: null, statsLoading: false, confirming: null, pending: null, notice: null, status: new Map(), colors: new Map(),
   linearFolded: false, linearFilter: 'mine', linearDisplay: DEFAULT_DISPLAY, linearGroupFolds: new Set(), botsFolded: false, upNextFolded: false, goalsFolded: false, goalOpen: null, goalAssigning: new Set(), goalGone: new Set()
 })
@@ -1843,6 +1845,20 @@ function treeRails(lines: TreeLine[], index: number, trunk: number): string {
   return html
 }
 
+/** A coordinator is awake while it has a live session (or session panes); the rest are Sleeping or Not started. */
+const awake = (c: Coordinator) => Boolean(c.session || c.sessionPanes?.length)
+
+/**
+ * The blocks the tree draws, and the ones folded under the "Sleeping coordinators" line: every
+ * coordinator that is not awake, unless an agent in its team is still working or asking (busy work is never hidden).
+ * Those stay in their normal place, after You.
+ */
+function sleepingSplit(blocks: TreeBlock[]): { shown: TreeBlock[]; sleeping: TreeBlock[]; count: number } {
+  const busyKeys = new Set(blocks.filter((b) => [...b.mine, ...(b.auxiliary ? [b.auxiliary.p] : [])].some((p) => !asleep(p.row) && faceOf(p.a) !== 'done')).map((b) => b.c.key))
+  const inside = (b: TreeBlock) => !b.c.you && !awake(b.c) && !busyKeys.has(b.c.key)
+  return { shown: blocks.filter((b) => !inside(b)), sleeping: blocks.filter(inside), count: new Set(blocks.filter(inside).map((b) => b.c.key)).size }
+}
+
 /**
  * The coordinators tree top to bottom: active coordinators (a session or a team), then You when you
  * have chats, then sleeping ones. Each group keeps a stable order, so nothing moves until a
@@ -1865,7 +1881,6 @@ function treeBlocks(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial
   // then Sleeping and Not started, however busy their teams
   // are. Each group keeps the snapshot's order, so a refresh never reshuffles rows; a coordinator
   // moves only when it wakes, starts or sleeps. Its whole team moves with it.
-  const awake = (c: Coordinator) => Boolean(c.session || c.sessionPanes?.length)
   const you: TreeBlock['c'] = { key: 'you', name: 'You', repos: [], workspaceId: null, you: true }
   return [...snap.coordinators.filter(awake), you, ...snap.coordinators.filter((c) => !awake(c))].flatMap((c) => {
     // Leads Orca abandoned in a restart follow its live team, asleep, until restored.
@@ -1926,6 +1941,8 @@ export function coordinatorOrder(snap: Pick<Snapshot, 'rows' | 'coordinators'>):
 export const CHAT_KEYS = 9
 /** Where the panel keeps its folded groups (plugin storage), so the worker's numbers skip them too. */
 export const FOLDED_KEY = 'folded'
+/** Where the panel keeps whether the "Sleeping coordinators" line is open (plugin storage, a boolean; closed when absent), for the worker's numbers too. */
+export const SLEEPING_OPEN_KEY = 'sleeping-open'
 
 /** What a chat shortcut opens, the way a click on its row does; `key` is the row's data-menu. */
 export type ChatTarget = { key: string } & ({ coordinator: string } | { workspaceId: string; terminal?: string; remote?: { pane: string; session?: string | null } })
@@ -1933,14 +1950,17 @@ export type ChatTarget = { key: string } & ({ coordinator: string } | { workspac
 /**
  * The chats Option+1..9 open, in the order the tree shows them: each coordinator with a live
  * session, then its leads with their workers, then the chats you started, then Sleeping and Not
- * started coordinators, each with its team. A folded group's team
+ * started coordinators, each with its team (only while the "Sleeping coordinators" line is open, unless
+ * their team is busy). A folded group's team
  * (or the builds under a folded umbrella lead) is hidden, so it takes no numbers. The panel's key handler and the worker's commands both read this.
  */
-export function chatTargets(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial<Snapshot>, 'features' | 'automations'>, folded: ReadonlySet<string> = new Set()): ChatTarget[] {
+export function chatTargets(snap: Pick<Snapshot, 'rows' | 'coordinators'> & Pick<Partial<Snapshot>, 'features' | 'automations'>, folded: ReadonlySet<string> = new Set(), sleepingOpen = false): ChatTarget[] {
   // A paired host's row takes a number only when Orca can open it here (openId).
   const reachable = (r: Snapshot['rows'][number]) => !r.host || !!r.openId || r.agents.some((a) => a.hostTerminal)
   const openable = snap.rows.some((r) => !reachable(r)) ? { ...snap, rows: snap.rows.filter(reachable) } : snap
-  return treeBlocks(openable).flatMap(({ c, lines, auxiliary }): ChatTarget[] => [
+  // Coordinators under a closed "Sleeping coordinators" line (and their teams) take no numbers; open, they follow in tree order.
+  const { shown, sleeping } = sleepingSplit(treeBlocks(openable))
+  return [...shown, ...(sleepingOpen ? sleeping : [])].flatMap(({ c, lines, auxiliary }): ChatTarget[] => [
     ...(auxiliary ? [{ key: `agent:${auxiliary.p.a.paneKey}`, workspaceId: auxiliary.p.row.id, terminal: auxiliary.p.a.terminal! }] : c.you ? [] : [{ key: `coordinator:${c.key}`, coordinator: c.key }]),
     // A slept lead heading its open workers takes no number: a key press never resumes it unseen.
     ...(folded.has(auxiliary ? auxiliaryKey(auxiliary.p) : c.key) ? [] : shownLines(lines, folded).filter(({ p }) => !asleep(p.row) && !(p.row.host && !p.row.openId && !p.a.hostTerminal)).map(({ p }): ChatTarget => p.row.coordinator
@@ -2075,7 +2095,12 @@ export function render(given: Snapshot, state: UiState, linearData: LinearData |
   }
 
   // Sleep and remove are in the rows' menus.
-  const tree = treeBlocks(snap, automationsUnder(snap, null).length > 0).map((b) => coordinatorBlock(b, all, snap, ui, mixed)).join('')
+  const split = sleepingSplit(treeBlocks(snap, automationsUnder(snap, null).length > 0))
+  const block = (b: TreeBlock) => coordinatorBlock(b, all, snap, ui, mixed)
+  const sleepingLine = split.sleeping.length
+    ? `<div class="sleeping-coords"><button class="item sleepsum" data-sleeping-fold aria-expanded="${ui.sleepingOpen}"><span class="achev">${ICON.chev}</span><span class="t"><b>Sleeping coordinators</b> <span class="muted">${split.count}</span></span></button>${ui.sleepingOpen ? split.sleeping.map(block).join('') : ''}</div>`
+    : ''
+  const tree = split.shown.map(block).join('') + sleepingLine
 
   return {
     cockpit: cockpit(snap, ui),
