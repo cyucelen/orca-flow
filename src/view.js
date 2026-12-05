@@ -1023,7 +1023,9 @@ export function hostsCard(snap                                               , u
   const several = paired.length >= 2
   const free = (h          ) => (h.state === 'reachable' || h.kind === 'local') && h.memory ? h.memory.availableGB : -1
   const hosts = several ? [...local, ...paired].sort((a, b) => free(b) - free(a)) : [...local, ...paired]
-  const worktrees = (h          ) => new Set(snap.rows.filter((r) => (h.kind === 'local' ? !r.host && !r.folderOf && !r.bot : r.host?.id === h.id)).map((r) => r.id)).size
+  // A paired host's count is its own inventory (worktreeCount): the rows leave out the host's own chats.
+  const worktrees = (h          ) => h.kind === 'paired' && typeof h.worktreeCount === 'number' ? h.worktreeCount
+    : new Set(snap.rows.filter((r) => (h.kind === 'local' ? !r.host && !r.folderOf && !r.bot : r.host?.id === h.id)).map((r) => r.id)).size
   const count = (n        , word        ) => `${n} ${word}${n === 1 ? '' : 's'}`
   const entry = (h          ) => {
     const n = worktrees(h)

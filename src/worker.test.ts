@@ -2011,9 +2011,13 @@ const twin = (hostId = 'local'): main.PsWorktree => ({
     { paneKey: 'tab1:leaf2', parentPaneKey: 'tab1:leaf1', state: 'waiting', agentType: 'claude', conversationName: 'Worker', toolName: 'AskUserQuestion', toolInput: '{"questions":[{"question":"Ship it?"}]}' }
   ]
 })
+/** This Mac's (synthetic) device id on caca, as `environment list` names it (`pairedDeviceId`). */
+const HERE_DEVICE = 'dev-this-mac'
+/** A worktree caca's Orca records as created by this Mac: its agents show in a snapshot (ownedRemotePanes rule 3). */
+const mine = (w: main.PsWorktree): main.PsWorktree => ({ ...w, creatorProvenance: { kind: 'paired-device', deviceId: HERE_DEVICE } })
 const remoteOf = (worktrees: main.PsWorktree[], stale = false): RemoteHosts => ({
   hosts: [{ id: CACA.id, name: CACA.name, kind: 'paired', state: stale ? 'unavailable' : 'reachable', stale, checkedAt: 1, seenAt: 1, version: '1.4.232', reason: stale ? 'host unreachable' : null, memory: { totalGB: 128, availableGB: 96, at: 1 }, agents: ['claude'], remoteWorkers: true }],
-  worktrees: [{ host: { ...CACA, stale, seenAt: 1 }, worktrees: relabelWorktrees(worktrees, CACA) }]
+  worktrees: [{ host: { ...CACA, stale, seenAt: 1 }, worktrees: relabelWorktrees(worktrees, CACA), pairedDeviceId: HERE_DEVICE }]
 })
 const noLineage = { dispatcherOf: new Map<string, string>(), paneOf: new Map<string, string>() }
 
@@ -2233,8 +2237,8 @@ test('caca paired: its rows follow this machine\'s with host labels, the hosts l
   const orca = { host: { call: async () => ({ workspaces: [], truncated: false }) }, log: () => {} }
   const [local, paired, stale] = await Promise.all([
     main.snapshot(orca as never, async () => [twin()], () => {}, false, () => null),
-    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => remoteOf([twin(), { ...twin(), worktreeId: 'repo1::/Users/me/other', identity: { key: 'wt:other' }, liveTerminalCount: 5 }])),
-    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => remoteOf([twin()], true))
+    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => remoteOf([mine(twin()), mine({ ...twin(), worktreeId: 'repo1::/Users/me/other', identity: { key: 'wt:other' }, liveTerminalCount: 5 })])),
+    main.snapshot(orca as never, async () => [twin()], () => {}, false, () => remoteOf([mine(twin())], true))
   ])
   assert.deepEqual(paired.rows.slice(0, local.rows.length), local.rows) // local rows unchanged, first
   const remote = paired.rows.filter((r) => r.host)
@@ -2407,7 +2411,7 @@ test('the snapshot reads workspace.list for remote rows only while a host has ro
   const orca = { host: { call: async () => { calls++; return { workspaces: listed, truncated: false } } }, log: () => {} }
   const folder: main.PsWorktree = { hostId: 'local', path: '/c/alpha', displayName: 'alpha', repo: 'alpha', agents: [] }
   const [withHost, without] = await Promise.all([
-    main.snapshot(orca as never, async () => [twin(), folder], () => {}, false, () => remoteOf([twin()])),
+    main.snapshot(orca as never, async () => [twin(), folder], () => {}, false, () => remoteOf([mine(twin())])),
     main.snapshot(orca as never, async () => [twin()], () => {}, false, () => null)
   ])
   assert.ok(withHost.rows.some((r) => r.id === 'ws-local-folder'), 'the local folder keeps its own id')
@@ -2650,7 +2654,8 @@ async function sleepWorld(opts: { close?: 'ok' | 'fail'; probeEvery?: never } = 
   const open = new Set(Object.values(panes))
   const calls: string[][] = []
   const agent = (paneKey: string, extra: object = {}) => ({ paneKey, state: 'done', agentType: 'claude', conversationName: paneKey, orcaSessionId: `s-${paneKey}`, ...extra })
-  const psRows = () => ({ worktrees: [{ hostId: 'local', worktreeId: 'repo1::/home/c/rep', identity: { key: 'wt:rep' }, path: '/home/c/rep', repo: 'rep', branch: 'refs/heads/main', displayName: 'rep', liveTerminalCount: open.size,
+  // A worktree this Mac created on caca (its device id there is in the environment list): its chats show.
+  const psRows = () => ({ worktrees: [{ hostId: 'local', worktreeId: 'repo1::/home/c/rep', identity: { key: 'wt:rep' }, path: '/home/c/rep', repo: 'rep', branch: 'refs/heads/main', displayName: 'rep', liveTerminalCount: open.size, creatorProvenance: { kind: 'paired-device', deviceId: HERE_DEVICE },
     agents: [
       ...(open.has(panes.lead) ? [agent(panes.lead, { parentPaneKey: 'peer:peerconv_1', conversationName: 'worker-task_1' })] : []),
       ...(open.has(panes.chat) ? [agent(panes.chat)] : []),
@@ -2661,7 +2666,7 @@ async function sleepWorld(opts: { close?: 'ok' | 'fail'; probeEvery?: never } = 
   main.hostPolling.run = async (args) => {
     calls.push([...args])
     const cmd = args[0] === 'status' ? 'status' : args.slice(0, 2).join(' ')
-    if (cmd === 'environment list') return { environments: [{ id: 'env-caca', name: 'caca', runtimeId: 'rt1' }] }
+    if (cmd === 'environment list') return { environments: [{ id: 'env-caca', name: 'caca', runtimeId: 'rt1', pairedDeviceId: HERE_DEVICE }] }
     if (cmd === 'status') return { runtime: { reachable: true, connectionState: 'connected', appVersion: '1.4.232', capabilities: [] } }
     if (cmd === 'worktree ps') return psRows()
     if (cmd === 'agent installed') return { agents: [{ id: 'claude' }] }

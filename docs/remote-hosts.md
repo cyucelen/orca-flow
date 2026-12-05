@@ -70,9 +70,10 @@ Checked read-only on 2026-11-28 with this machine on Orca 1.4.263 and caca on 1.
   the host for its record of that dispatch (`worker-list --run <run> --on <host> --full`, read-only,
   one call per run and host) and joins its terminal handle to the host agent with that exact `address`;
   none or several such agents, a record for another run or dispatch, or a host whose Orca has no
-  `--on` or gives no handle leaves the agent under You. A missed read keeps the last verified link.
-  A just-started host agent appears after the first ownership check that follows it (up to 30 s), so
-  it is never shown under You first; if that check fails it shows anyway after 30 s.
+  `--on` or gives no handle links nothing, and that agent shows only if the rule below shows it.
+  A missed read keeps the last verified link. A just-started host agent waits for the first
+  ownership check that follows it (up to 30 s), so it is never shown under You first; if that check
+  does not complete in time, an agent only a link could show stays hidden until a check links it.
 - Orca lists no models for another host: the model and effort pass through unverified, and the
   agent runs on that host's own account.
 - The plugin API's `workspace.list` does not list a paired host's workspaces, so the sidebar
@@ -88,6 +89,48 @@ Checked read-only on 2026-11-28 with this machine on Orca 1.4.263 and caca on 1.
 - `worker-start --on` takes a saved environment by name or id; dispatch passes the environment id,
   since two hosts may share a name. This was checked only with refused calls against host names
   that do not exist; no worker was started on caca.
+
+## Which of a host's chats the sidebar shows
+
+With Paired hosts on, the sidebar shows only the chats on a host that belong to this Mac; the host's
+own chats (the ones already there, ones opened on the host, its own automations) are hidden. The
+host itself stays: in the host chip, the Hosts card (its worktree count is the host's own inventory,
+hidden chats included), `orca-flow hosts`, `capacity --on` and `dispatch --on`. There is no toggle;
+Paired hosts off shows no host rows at all. A host agent shows when:
+
+1. this Mac's lineage links it to a dispatcher here (the host's record joined by `address`, above),
+   or did so earlier while its pane is still listed; or
+2. its parent pane on that host (`parentPaneKey`) is shown: a lead's workers follow the lead, and a
+   hidden chat's helpers stay hidden with it (never a standalone row under You); or
+3. it is a root (no parent pane listed on that host), no link names it, and Orca on that host
+   records its worktree as created by this Mac: `creatorProvenance` is `paired-device` with this
+   Mac's own `pairedDeviceId` for that host (from `orca environment list`). This is Orca's own rule
+   for a workspace that is not someone else's. A missing provenance does not count: main
+   worktrees have none, and that is where a host's own chats live.
+
+A worker this Mac dispatched under a hidden chat still shows (rule 1), nested under its dispatcher.
+A host worktree with no shown chat is left out of the tree, except one Orca records as created by
+this Mac (rule 3's test), which shows even idle. Nothing is ever decided by title, repo, worktree
+name, path, branch or host name, and nothing on the host is closed, slept, removed or changed: this
+only filters what the sidebar draws (and so Up next, counts and badges). Summaries are written only
+for the chats shown; a turn that ended while its chat was hidden is summarized at the first probe
+after the chat shows (up to 60 s later), and the host's own chats spend no model calls.
+
+On a restart the last-known rows (hosts.json) go through the same rule: before a lineage pass
+links a lead, and before `environment list` names this Mac's device id (kept in memory only, never
+saved or printed), nothing of the host draws. The rows in hosts.json are kept as the host's
+`worktree ps` gave them, its `creatorProvenance` included.
+
+Limits:
+- Orca records who created a workspace, not who opened each chat in it: a chat opened on the host
+  inside a worktree this Mac created shows (rule 3), and a chat this Mac opened by hand in the host's
+  main worktree, not dispatched, is hidden.
+- A host whose Orca gives no `address` join (no handle in its worker record) or no
+  `creatorProvenance` shows only what the remaining rules allow: on such a host this Mac's leads can
+  stay hidden.
+- A link verified only once is not saved: after a restart a lead shows again when a pass links it.
+  A lead whose run is no longer among the 30 most recent runs, or whose terminal was released, is not
+  linked.
 
 ## Sleep on a paired host
 

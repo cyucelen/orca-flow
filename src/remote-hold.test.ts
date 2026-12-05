@@ -107,12 +107,13 @@ test('snapshot: a caca lead seen before any lineage pass read its run stays out 
     const first = await f.snap() // ...and the lead appears at +1000, while pass 0 is still reading
     assert.equal(leadIn(first), undefined) // never under You first
     assert.equal(manualIn(first).length, 0)
-    // Pass 0 started before the lead was seen: completing it releases the manual agents but not the lead.
+    // Pass 0 started before the lead was seen: completing it releases nothing. The manual agents are caca's own chats
+    // (its main worktree, no creator provenance, no dispatch of ours): never shown; the lead is still held.
     f.at(T + 1_100)
     f.release(0)
     await f.completed(1)
     const mid = await f.snap()
-    assert.equal(manualIn(mid).length, 4)
+    assert.equal(manualIn(mid).length, 0)
     assert.equal(leadIn(mid), undefined)
     assert.ok(mid.rows.flatMap((r) => r.agents).every((a) => a.paneKey !== LEAD_KEY))
     // The next pass (an unseen pane: 10 s later) starts after it was seen; until it completes the lead is still held.
@@ -125,11 +126,13 @@ test('snapshot: a caca lead seen before any lineage pass read its run stays out 
     f.at(T + 11_300)
     const after = await f.snap()
     assert.equal(leadIn(after)?.coordinator, 'alpha')
-    assert.equal(manualIn(after).length, 4)
+    assert.equal(manualIn(after).length, 0) // caca's own chats stay hidden, never under You
+    assert.ok(after.rows.filter((r) => r.host).every((r) => r.agents.every((a) => a.paneKey === LEAD_KEY)))
+    assert.equal(after.hosts?.find((h) => h.id === CACA_HOST.id)?.name, 'caca') // the host stays listed
   })
 })
 
-test('snapshot: a real standalone chat on caca is held, then shows under You once a pass that started after it was seen completes', async () => {
+test('snapshot: a chat on caca that no dispatch of ours links is held, then stays hidden once a pass that started after it was seen completes', async () => {
   await heldFlow([], async (f) => {
     f.at(T + 1_000)
     assert.equal(leadIn(await f.snap()), undefined)
@@ -137,11 +140,13 @@ test('snapshot: a real standalone chat on caca is held, then shows under You onc
     f.release(0)
     await f.completed(1)
     f.at(T + 1_100)
-    assert.equal(leadIn(await f.snap())?.coordinator, 'you')
+    const after = await f.snap()
+    assert.equal(leadIn(after), undefined) // never a standalone row under You
+    assert.equal(after.rows.filter((r) => r.host).length, 0)
   })
 })
 
-test('snapshot: the 30 s cap shows a held caca agent when no lineage pass completes, and a redraw is scheduled for that deadline', async () => {
+test('snapshot: the 30 s cap with no lineage pass completed does not show an agent only a dispatch link could show; the redraw is still scheduled for that deadline', async () => {
   await heldFlow([], async (f) => {
     f.at(T + 1_000)
     assert.equal(leadIn(await f.snap()), undefined)
@@ -156,7 +161,9 @@ test('snapshot: the 30 s cap shows a held caca agent when no lineage pass comple
     f.at(T + 31_000)
     live[0].fire() // the timer runs at the cap deadline
     assert.equal(f.loaded(), before + 1) // sidebar redraw requested
-    assert.equal(leadIn(await f.snap())?.coordinator, 'you') // and the redraw's snapshot shows it
+    const capped = await f.snap()
+    assert.equal(leadIn(capped), undefined) // not linked yet: stays hidden, never under You
+    assert.equal(manualIn(capped).length, 0)
     assert.equal(f.timers.filter((t) => t.live).length, 0) // nothing held: no timer left
   })
 })
