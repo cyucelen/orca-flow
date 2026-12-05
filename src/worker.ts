@@ -70,7 +70,22 @@ const openedBy = (a: PsAgent): Opener | null => a.paneKey
   ? conversationOpener(findTranscript(a.paneKey, undefined, { orcaSession: a.orcaSessionId, provider: a.agentType }))
   : null
 
-const ORCA_BIN = ['/Applications/Orca.app/Contents/Resources/bin/orca'].find(existsSync) ?? 'orca'
+/**
+ * Pure: the Orca CLI of the Orca that hosts this plugin, so a newer app on this Mac is never shadowed by a stale
+ * /Applications/Orca.app. Order: an absolute executable ORCA_CLI_COMMAND, the CLI inside the .app containing
+ * `execPath` (a helper process under Contents/Frameworks resolves to the same app), today's /Applications/Orca.app
+ * path, then `orca` from PATH. `exists` is injected for tests.
+ */
+export function orcaBinOf(env: Record<string, string | undefined>, execPath: string, exists: (p: string) => boolean = existsSync): string {
+  const cli = env.ORCA_CLI_COMMAND
+  if (cli && cli.startsWith('/') && exists(cli)) return cli
+  const app = /^(.*?\.app)\//.exec(execPath)?.[1]
+  const own = app ? `${app}/Contents/Resources/bin/orca` : null
+  if (own && exists(own)) return own
+  const fixed = '/Applications/Orca.app/Contents/Resources/bin/orca'
+  return exists(fixed) ? fixed : 'orca'
+}
+const ORCA_BIN = orcaBinOf(process.env, (process as unknown as { execPath?: string }).execPath ?? '')
 const DATA_DIR = join(homedir(), '.orca-flow')
 
 /** Most urgent first: what needs the person outranks what is running. */
@@ -572,7 +587,7 @@ export function remoteOpenAddress(worktrees: PsWorktree[], pane: string, session
 /**
  * Opens one paired host's agent tab here, exactly: re-reads that host's `worktree ps` at click time (by environment id,
  * never by name), resolves with remoteOpenAddress, then `terminal switch --environment <id> --terminal <address>`,
- * opened only when Orca reports `focus.navigated: true`. Navigation only: never `workspace.open` after a miss, never
+ * with `--here`, opened only when Orca reports `focus.navigated` and `focus.revealedHere` both true. Navigation only: never `workspace.open` after a miss, never
  * another pane, never a launch or resume. `reason` is the toast.
  */
 export async function openRemoteAgent(
@@ -593,11 +608,17 @@ export async function openRemoteAgent(
     return { opened: false, reason: plan.kind === 'closed' ? `That session is closed on ${target.name} (${plan.why}).` : `Orca Flow cannot tell which tab on ${target.name} that is (${plan.why}). ${where}` }
   }
   try {
-    const res = await io.run(['terminal', 'switch', '--environment', target.environmentId, '--terminal', plan.address], { timeoutMs: 20_000 })
-    if (res?.focus?.navigated === true) return { opened: true }
-    return { opened: false, reason: `Orca did not show ${target.name}'s tab here (no window on this Mac shows that host). ${where}` }
+    // `--here` is the opt-in that reveals the tab on THIS Mac. Without it Orca navigates the host's own window (and
+    // answers navigated:true), which changes nothing here. Never send a switch without it.
+    const res = await io.run(['terminal', 'switch', '--environment', target.environmentId, '--terminal', plan.address, '--here'], { timeoutMs: 20_000 })
+    if (res?.focus?.navigated === true && res?.focus?.revealedHere === true) return { opened: true }
+    return { opened: false, reason: `Orca did not show ${target.name}'s tab on this Mac. ${where}` }
   } catch (e) {
     io.log?.(`terminal switch on ${target.name} failed: ${safeReason(e)}`)
+    const code = (e as { code?: unknown } | null)?.code
+    if (code === 'invalid_argument' && /--here/.test(String((e as Error)?.message ?? ''))) {
+      return { opened: false, reason: `This Orca is too old to show ${target.name}'s tab on this Mac. Update Orca. ${where}` }
+    }
     return { opened: false, reason: `Orca could not switch to ${target.name}'s tab (${safeReason(e)}). ${where}` }
   }
 }
