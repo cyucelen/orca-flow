@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 
-import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
+import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, heldBack, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators,               } from '../goals-view.js'
 
@@ -27,7 +27,12 @@ import { openSettings, settingsHooks, settingsOpen, settingsUpdateState } from '
 import { confirmText, reloadPlan,                  } from '../skill-reload.js'
 
 const ui = emptyUi()
+/** What the panel draws: the worker's last snapshot, less the provisional rows it still holds back (takeSnap). */
 let snap                  = null
+/** The worker's last snapshot as sent, so the held rows come back when the lineage wait runs out. */
+let sent                  = null
+/** Whether the drawable snapshot is empty only because rows are held back: the one case the loader stays for. */
+let onlyHeld = false
 /** The Linear section's data; null hides the section (Linear not connected, or not read yet). */
 let linear                    = null
 /** The Goals section's goals; null hides the section (not read yet). */
@@ -58,8 +63,20 @@ const speedEl = $('tokenspeed')
 const toastEl = $('toast')
 
 const openedAt = Date.now()
-/** How long the panel waits for the coordinator lineage before showing agents without it. */
+/**
+ * How long the panel holds back agents only the coordinator lineage can place (`provisional`), so they never show
+ * under You and then jump to their coordinator. Every other row draws at once; after this they draw as they are.
+ */
 const LINEAGE_WAIT_MS = 8000
+const holding = ()          => Date.now() - openedAt < LINEAGE_WAIT_MS
+/** Takes a snapshot from the worker: `snap` becomes what can be drawn of it now (heldBack). */
+function takeSnap(s          )           {
+  sent = s
+  const shown = heldBack(s, holding())
+  onlyHeld = shown.held > 0 && shown.empty
+  snap = shown.snap
+  return shown.snap
+}
 
 function paint()       {
   const focused = focusKey()
@@ -96,9 +113,8 @@ function keepAnimationPhase()       {
 function paintRows()       {
   if (!snap) return
   updateEl.innerHTML = searchBox.hidden ? updateButton(snap.update) : ''
-  // Until the worker knows who each agent works for, agents would show under You and then jump to
-  // their coordinator; keep the loader instead, for a few seconds at most.
-  if (snap.ready === false && Date.now() - openedAt < LINEAGE_WAIT_MS) {
+  // Agents only the lineage can place are held back (takeSnap); the loader stays only while they are all there is.
+  if (onlyHeld && holding()) {
     mainEl.innerHTML = crew('Loading workspaces…')
     return
   }
@@ -149,9 +165,10 @@ function toggle(set             , key        )       {
 
 // The first snapshot can take a few seconds (Orca's CLI is slow on a busy machine).
 mainEl.innerHTML = crew('Loading workspaces…')
-setTimeout(draw, LINEAGE_WAIT_MS)
-orca.plugin.request('sidebar.list').then((s) => ((snap = s            ), settingsUpdateState(snap.update), applyFeatures(), draw())).catch((e       ) => (mainEl.innerHTML = `<div class="empty">Could not load workspaces: ${e.message}</div>`))
-orca.plugin.on('sidebar.changed', (s) => ((snap = s            ), settingsUpdateState(snap.update), applyFeatures(), draw()))
+// The wait ran out: the rows still held draw as they are.
+setTimeout(() => { if (sent) takeSnap(sent); draw() }, LINEAGE_WAIT_MS)
+orca.plugin.request('sidebar.list').then((s) => (settingsUpdateState(takeSnap(s            ).update), applyFeatures(), draw())).catch((e       ) => (mainEl.innerHTML = `<div class="empty">Could not load workspaces: ${e.message}</div>`))
+orca.plugin.on('sidebar.changed', (s) => (settingsUpdateState(takeSnap(s            ).update), applyFeatures(), draw()))
 
 // Settings → Features: Linear and Analytics (stored as tokenSpeed). While one is off its data is dropped and not asked
 // for; switching it on asks at once, so the section shows fresh data, not what it had before.
@@ -1547,7 +1564,7 @@ const goalById = (id                    ) => goals?.find((g) => g.id === id)
  * the button offers Assign to coordinator.
  */
 async function goalJump(id        )                {
-  try { snap = (await orca.plugin.request('sidebar.list'))             } catch {}
+  try { takeSnap((await orca.plugin.request('sidebar.list'))            ) } catch {}
   const g = goalById(id)
   const target = g && snap ? jumpTarget(g, snap, ui.goalGone) : null
   if (!target) { goalToast('The agent on this step is gone. Assign it to a coordinator instead.'); draw(); return }

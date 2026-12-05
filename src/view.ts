@@ -2009,6 +2009,31 @@ export function summaryNotice(failure: Snapshot['summaryFailure']): string {
   return `<div class="sumfail" role="status" data-tone="warn" data-tip="${esc(tip)}">${STATUS_ICON.warn}<span class="sumtext">Summaries failing: ${esc(failure.reason)}</span></div>`
 }
 
+/**
+ * Pure: the snapshot the panel draws while it holds back provisional placements (`holding`: it opened less than its
+ * lineage wait ago). Agents and lost leads the worker marked `provisional` (only the runs could still place them) are
+ * left out, so they never show under You first and then move; a row whose agents are all held goes with them. Once
+ * the lineage lands the worker marks none, and after the wait they are drawn as they are. `held`: how many were
+ * left out; `empty`: nothing at all is left to draw (no agent, coordinator or lost lead), the one case for the loader.
+ */
+export function heldBack(given: Snapshot, holding: boolean): { snap: Snapshot; held: number; empty: boolean } {
+  let held = 0
+  let snap = given
+  if (holding) {
+    const rows = given.rows.flatMap((row) => {
+      const agents = row.agents.filter((a) => !a.provisional)
+      held += row.agents.length - agents.length
+      if (agents.length === row.agents.length) return [row]
+      return agents.length ? [{ ...row, agents }] : []
+    })
+    const lost = given.lostLeads?.filter((l) => !l.provisional)
+    held += (given.lostLeads?.length ?? 0) - (lost?.length ?? 0)
+    if (held) snap = { ...given, rows, ...(given.lostLeads ? { lostLeads: lost } : {}) }
+  }
+  const empty = !snap.rows.some((r) => r.agents.length) && !snap.coordinators.length && !snap.lostLeads?.length
+  return { snap, held, empty }
+}
+
 export function render(given: Snapshot, state: UiState, linearData: LinearData | null = null, goals: GoalView[] | null = null): { cockpit: string; copen: string; goalsHead: string; goalsRows: string; main: string; attention: string; bots: string; linear: string } {
   const reloading = visibleReload(given.skillReload, state.now)
   const ui: UiState = { ...state, reloads: new Map(reloading.map((e) => [e.pane, e])) }

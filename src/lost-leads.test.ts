@@ -494,3 +494,25 @@ test("a paired host's lead never reaches the lost-lead scan, so the gone-from-di
   const hostRow = { id: 'remote:caca:wt', path: '/home/caca/orca/wt', branch: null, host: { id: 'runtime:env-caca', name: 'caca', stale: false }, agents: [{ paneKey: 'runtime:env-caca|p1', coordinator: 'acme', live: true, title: 'Paired lead', agentType: 'codex', orcaSession: 's1', summary: { role: 'lead' } }] } as unknown as WorkspaceRow
   assert.equal(rememberLeads([hostRow], { attemptOf: new Map(), paneOf: new Map(), runs: [] }, {}, '2026-12-01'), null)
 })
+
+test('the scan reads two runs at once and lists their leads in run-list order, the same leads as a serial scan', async () => {
+  let inFlight = 0
+  let peak = 0
+  const order = RUNS.map((r) => r.id)
+  const base = fakeOrca()
+  // The earlier a run is listed, the slower its reads: finishing order is the reverse of run-list order.
+  const slowFirst = async (args: string[]) => {
+    inFlight++
+    peak = Math.max(peak, inFlight)
+    try {
+      const run = args[args.indexOf('--run') + 1]
+      await new Promise((r) => setTimeout(r, args.includes('--run') ? 2 * (order.length - order.indexOf(run)) : 1))
+      return await base(args)
+    } finally { inFlight-- }
+  }
+  const leads = await findLostLeads(slowFirst, {}, recovered, NOW, undefined, ALL_THERE)
+  assert.ok(peak <= 2, `at most two reads at once (saw ${peak})`)
+  assert.deepEqual(leads, await found(), 'the same leads, in the same order')
+  const at = leads.map((l) => order.indexOf(l.runId))
+  assert.deepEqual(at, [...at].sort((a, b) => a - b), 'in run-list order')
+})

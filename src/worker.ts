@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { costsOf, decide, DEFAULT_CONFIG, diskFreeOf, envSamples, FALLBACK, typicalEnv, updateEnvCosts, type Pressure } from './capacity.ts'
 import { closeSessions, loadCockpit, remotePane, removeWorktree, sleepRemote } from './cockpit.ts'
-import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, deleteFolder, isCoordinatorHome, loadLineage, orcaRunner, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, updateCoordinatorSessions, writeLinearMemory, writeLook, writeOwners, writeCoordinatorSessions, type CoordinatorInfo, type Lineage } from './coordinators.ts'
+import { assignCoordinators, coordinatorSession, COORDINATOR_HOME, OWNERS_FILE, deleteFolder, isCoordinatorHome, loadLineage, orcaRunner, readCoordinators, readLinearMemory, readOwners, rememberOwners, scaffoldCoordinator, validateName, updateCoordinatorSessions, writeLinearMemory, writeLook, writeOwners, writeCoordinatorSessions, type CoordinatorInfo, type Lineage } from './coordinators.ts'
 import { applyGoalAction, assignNext, readGoals } from './goals.ts'
 import { readCompleted } from './completed-goals.ts'
 import { encodeLinear, linkedIssueOf, linkRows, loadLinear, pruneSent, sendIssue, teamsOf } from './linear.ts'
@@ -524,7 +524,7 @@ export const remoteHold: { ms: number; /** Tests: a fake clock. */ now: () => nu
   later: (fn, ms) => { const t = setTimeout(fn, ms); (t as { unref?: () => void }).unref?.(); return () => clearTimeout(t) }
 }
 /** Tests: what runs the lineage's `orca` reads (null: the real CLI) and where the coordinators are read from. */
-export const lineageSeam: { run: ReturnType<typeof orcaRunner> | null; coordinatorRoot: string; /** Called when a pass has stored its result. */ passed: (() => void) | null } = { run: null, coordinatorRoot: COORDINATOR_HOME, passed: null }
+export const lineageSeam: { run: ReturnType<typeof orcaRunner> | null; coordinatorRoot: string; /** Called when a pass has stored its result. */ passed: (() => void) | null; /** Where snapshot() reads and saves the remembered owners. */ ownersFile: string } = { run: null, coordinatorRoot: COORDINATOR_HOME, passed: null, ownersFile: OWNERS_FILE }
 
 /** Pure: the re-keyed panes of every agent on the paired hosts' rows. */
 export const remotePaneKeys = (remote: RemoteHosts | null): string[] =>
@@ -1081,11 +1081,16 @@ export function isLive(dir: string, rows = allRows): boolean {
   return rows.some((r) => r.path === dir && r.liveTerminals > 0 && r.agents.length > 0)
 }
 
-/** The last lineage loaded; refreshed in the background so a snapshot never waits on it. */
-let lineage: Lineage = { dispatcherOf: new Map(), paneOf: new Map() }
+/** The last lineage loaded; refreshed in the background so a snapshot never waits on it. `pending` until the first pass lands. */
+let lineage: Lineage = { dispatcherOf: new Map(), paneOf: new Map(), pending: true }
 let splitEvidence: SplitEvidence | undefined
 let lineageAt = 0
 let lineageLoading = false
+/**
+ * The first lineage pass has ended (landed or failed). The lost-lead scan waits for it: both read every run, and the
+ * lineage is what places the live rows, so it gets Orca's CLI first. Not reset by a forced re-read (lineageAt = 0).
+ */
+let lineageTried = false
 /** When the last completed lineage pass started (0 before the first): what a paired-host agent's first sighting is compared with. */
 let lineageStartedAt = 0
 /** When each paired-host agent pane was first seen (heldRemotePanes); entries of panes that are gone are dropped. */
@@ -1130,11 +1135,12 @@ function scheduleHoldRedraw(held: ReadonlySet<string>, onLoaded: () => void): vo
 /** Tests: forget the lineage, first sightings and the pending redraw. */
 export function resetRemoteHold(): void {
   lineageGen++
-  lineage = { dispatcherOf: new Map(), paneOf: new Map() }
+  lineage = { dispatcherOf: new Map(), paneOf: new Map(), pending: true }
   splitEvidence = undefined
   lineageAt = 0
   keptAt = 0
   lineageLoading = false
+  lineageTried = false
   lineageStartedAt = 0
   lineagePanes = new Set()
   remoteFirstSeen.clear()
@@ -1179,11 +1185,17 @@ function refreshLineage(orca: OrcaWorkerApi, onLoaded: () => void, panes: string
       lineage = next
       lineageAt = remoteHold.now()
       lineageStartedAt = startedAt
+      lineageTried = true
       onLoaded()
       lineageSeam.passed?.()
     })
     .catch((e: Error) => {
-      if (splitEvidence) { splitEvidence = undefined; onLoaded() }
+      // A failed first pass still lets the lost-lead scan start (refreshLostLeads waits for one to end).
+      const first = gen === lineageGen && !lineageTried
+      if (first) lineageTried = true
+      const hadSplit = splitEvidence !== undefined
+      splitEvidence = undefined
+      if (first || hadSplit) onLoaded()
       orca.log(`coordinator lineage failed: ${e.message}`)
     })
     .finally(() => { if (gen === lineageGen) lineageLoading = false })
@@ -1288,7 +1300,8 @@ function keepLeadsRetained(orca: OrcaWorkerApi, ledger: LeadLedger): void {
 
 function refreshLostLeads(orca: OrcaWorkerApi, onLoaded: () => void): void {
   const now = lostSeam.now()
-  if (lostLoading || now - lostAt < (lostSettled ? LOST_RECHECK_MS : lostSeam.retryMs)) return
+  // Lineage first: the scan (dozens of reads) starts once the first lineage pass has ended, so it never delays it.
+  if (!lineageTried || lostLoading || now - lostAt < (lostSettled ? LOST_RECHECK_MS : lostSeam.retryMs)) return
   lostLoading = true
   const gen = lostGen
   const seen = { runs: [] as string[] }
@@ -1305,6 +1318,14 @@ function refreshLostLeads(orca: OrcaWorkerApi, onLoaded: () => void): void {
     })
     .catch((e: Error) => { if (gen === lostGen) lostAt = lostSeam.now(); orca.log(`lost leads failed: ${e.message}`) })
     .finally(() => { if (gen === lostGen) lostLoading = false })
+}
+
+/**
+ * Pure: the lost leads as the snapshot carries them. Before the first lineage pass (`pending`) a lead placed under
+ * 'you' may still belong to a coordinator the runs name, so it is marked provisional and the panel holds it back.
+ */
+export function withProvisionalLost<L extends LostLead>(leads: L[], pending: boolean): L[] {
+  return pending ? leads.map((l) => (l.coordinator === 'you' ? { ...l, provisional: true } : l)) : leads
 }
 
 /** A coordinator's name as the sidebar shows it ('you' is You). */
@@ -1612,7 +1633,7 @@ export async function snapshot(
       listed = (await orca.host.call('workspace.list').catch(() => null))?.workspaces ?? []
       for (const w of listed) if (isLocalWorkspace(w)) idByPath.set(w.path, w.id)
     }
-    const owners = readOwners()
+    const owners = readOwners(lineageSeam.ownersFile)
     const store = readStore()
     const localPs = fromPs(worktrees, store, idByPath, quietPane, openedBy)
     const routed = withRoutes(assignCoordinators(localPs, onDisk, lineage, owners), lineage.dispatchIdOf, readRoutes())
@@ -1647,7 +1668,7 @@ export async function snapshot(
     const marked = withUnlinked(modeled, unlinked)
     // Remember who each agent works for, so it keeps its coordinator if resumed in a new terminal.
     const remembered = rememberOwners(marked, owners)
-    if (remembered) try { writeOwners(remembered) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
+    if (remembered) try { writeOwners(remembered, lineageSeam.ownersFile) } catch (e) { orca.log(`saving owners failed: ${(e as Error).message}`) }
     // A lead that runs again is relinked, not restored: its lost row goes.
     const running = new Set(candidates.map((c) => c.entry.dispatchId))
     // Each lead's live umbrella, so the tree can draw it under that lead (src/umbrella.ts).
@@ -1716,16 +1737,16 @@ export async function snapshot(
     const remoteRows = withoutHeld(remoteRowsOf(owned, localPs, onDisk, lineage, owners, store.summaries, listed, linked), held)
     return {
       rows: remoteRows.length ? [...rows, ...remoteRows] : rows, source: 'cli', capacity: capacityOf(all, pressureLevel()), coordinators, ready: lineageAt > 0, ...(bots !== undefined ? { bots } : {}),
-      ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {}), ...(lostLeads.length ? { lostLeads } : {})
+      ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {}), ...(lostLeads.length ? { lostLeads: withProvisionalLost(lostLeads, lineage.pending === true) } : {})
     }
   } catch (e) {
     orca.log(`orca worktree ps failed, using workspace.list: ${(e as Error).message}`)
     // Orca's CLI is not ready (a cold start): the leads shown before, and any the scan found, stay in the tree meanwhile.
     let lostLeads: LostLeadRow[] = []
     try {
-      lostLeads = lostWhileRemoving(restartLeadsOf(withConversations(lostFound), { ledger: readLeads(), owners: readOwners(), coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown: readShown(lostSeam.shownFile), agents: [], settled: lostSettled, listedRuns: lostScan?.runs ?? [] }, restoredHere), removals.values())
+      lostLeads = lostWhileRemoving(restartLeadsOf(withConversations(lostFound), { ledger: readLeads(), owners: readOwners(lineageSeam.ownersFile), coordinators: onDisk, runs: lineage.runs ?? [], live: lineage.paneOf, shown: readShown(lostSeam.shownFile), agents: [], settled: lostSettled, listedRuns: lostScan?.runs ?? [] }, restoredHere), removals.values())
     } catch (err) { orca.log(`lost leads while Orca starts failed: ${(err as Error).message}`) }
-    return { rows: (await fromApi(orca)).filter((r) => !isBotRow(r)), source: 'api', capacity: null, coordinators, ...(lostLeads.length ? { lostLeads } : {}) }
+    return { rows: (await fromApi(orca)).filter((r) => !isBotRow(r)), source: 'api', capacity: null, coordinators, ...(lostLeads.length ? { lostLeads: withProvisionalLost(lostLeads, lineage.pending === true) } : {}) }
   }
 }
 
