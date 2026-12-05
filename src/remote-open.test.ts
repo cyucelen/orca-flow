@@ -39,7 +39,9 @@ function fake(opts: { ps?: Record<string, () => unknown>; switched?: unknown | (
     }
     if (args[0] === 'terminal' && args[1] === 'switch') {
       if (typeof opts.switched === 'function') return (opts.switched as () => never)()
-      return 'switched' in opts ? opts.switched : { focus: { navigated: true } }
+      // Orca's real routing: without --here the host's own window moves (navigated:true, nothing here); with it, reveal here.
+      if (!args.includes('--here')) return { focus: { navigated: true } }
+      return 'switched' in opts ? opts.switched : { focus: { navigated: true, revealedHere: true } }
     }
     throw new Error(`unexpected orca ${args.join(' ')}`)
   }
@@ -52,12 +54,12 @@ const switches = (calls: Call[]) => calls.filter((c) => c[0] === 'terminal')
 test('exact switch: the clicked row\'s host (by environment id), that agent\'s address, never another pane of the workspace', async () => {
   const f = fake({ ps: { 'env-one': () => psOf(), 'env-two': () => psOf() } })
   assert.deepEqual(await main.openRemoteAgent(f, input(TWO)), { opened: true })
-  assert.deepEqual(switches(f.calls), [['terminal', 'switch', '--environment', 'env-two', '--terminal', HANDLE]])
+  assert.deepEqual(switches(f.calls), [['terminal', 'switch', '--environment', 'env-two', '--terminal', HANDLE, '--here']])
   assert.deepEqual(f.calls[0], ['worktree', 'ps', '--environment', 'env-two']) // read fresh, from that host only
   assert.deepEqual(forbidden(f.calls), [])
   const g = fake({ ps: { 'env-one': () => psOf({ address: 'term_moved' }), 'env-two': () => psOf() } })
   assert.deepEqual(await main.openRemoteAgent(g, input(ONE)), { opened: true })
-  assert.deepEqual(switches(g.calls), [['terminal', 'switch', '--environment', 'env-one', '--terminal', 'term_moved']]) // the handle is read now, not remembered
+  assert.deepEqual(switches(g.calls), [['terminal', 'switch', '--environment', 'env-one', '--terminal', 'term_moved', '--here']]) // the handle is read now, not remembered
 })
 
 test('pane gone, Orca session changed, no live PTY: the session is closed, nothing opens', async () => {
@@ -106,13 +108,50 @@ test('host unreachable, switch refused, navigated:false: say so, with where it o
   assert.match(r2.reason ?? '', /could not switch to macbook-2's tab \(terminal handle is not available\)\. Open it in Orca's sidebar/)
   assert.deepEqual(forbidden(refused.calls), [])
 
-  const unseen = fake({ ps: { 'env-one': () => psOf() }, switched: { focus: { navigated: false } } })
+  const unseen = fake({ ps: { 'env-one': () => psOf() }, switched: { focus: { navigated: false, revealedHere: false } } })
   const r3 = await main.openRemoteAgent(unseen, input(ONE))
   assert.equal(r3.opened, false)
-  assert.match(r3.reason ?? '', /did not show macbook-2's tab here/)
+  assert.match(r3.reason ?? '', /did not show macbook-2's tab on this Mac\. Open it in Orca's sidebar, under macbook-2\./)
   assert.deepEqual(forbidden(unseen.calls), [])
-  // Anything but navigated:true is not opened.
-  for (const shape of [{}, { focus: {} }, null, { navigated: 'yes' }]) assert.equal((await main.openRemoteAgent(fake({ ps: { 'env-one': () => psOf() }, switched: shape }), input(ONE))).opened, false)
+  // Anything but navigated:true AND revealedHere:true is not opened.
+  for (const shape of [{}, { focus: {} }, null, { navigated: 'yes' }, { focus: { navigated: true } }, { focus: { navigated: true, revealedHere: 'yes' } }]) assert.equal((await main.openRemoteAgent(fake({ ps: { 'env-one': () => psOf() }, switched: shape }), input(ONE))).opened, false)
+})
+
+test('never sends a terminal switch without --here (the legacy call moves the host\'s own window)', async () => {
+  const f = fake({ ps: { 'env-one': () => psOf() } })
+  await main.openRemoteAgent(f, input(ONE))
+  assert.ok(switches(f.calls).length > 0)
+  for (const c of switches(f.calls)) assert.ok(c.includes('--here'), c.join(' '))
+})
+
+test('host with its own desktop: --here reveals on this Mac, so it is opened', async () => {
+  const f = fake({ ps: { 'env-one': () => psOf() }, switched: { focus: { handle: HANDLE, navigated: true, revealedHere: true } } })
+  assert.deepEqual(await main.openRemoteAgent(f, input(ONE)), { opened: true })
+  assert.equal(switches(f.calls).length, 1)
+})
+
+test('client-local reveal failure: --here answers navigated:false, not opened, toast says it did not show it on this Mac', async () => {
+  const f = fake({ ps: { 'env-one': () => psOf() }, switched: { focus: { navigated: false } } })
+  const r = await main.openRemoteAgent(f, input(ONE))
+  assert.equal(r.opened, false)
+  assert.match(r.reason ?? '', /did not show macbook-2's tab on this Mac\. Open it in Orca's sidebar, under macbook-2\./)
+  assert.deepEqual(forbidden(f.calls), [])
+})
+
+test('old Orca CLI rejects --here: update-Orca toast, exactly one switch attempt, no workspace.open', async () => {
+  const f = fake({ ps: { 'env-one': () => psOf() }, switched: () => { throw Object.assign(new Error('Unknown flag --here for command: terminal switch'), { code: 'invalid_argument' }) } })
+  const r = await main.openRemoteAgent(f, input(ONE))
+  assert.equal(r.opened, false)
+  assert.match(r.reason ?? '', /too old to show macbook-2's tab on this Mac.*Update Orca.*Open it in Orca's sidebar, under macbook-2\./)
+  assert.equal(switches(f.calls).length, 1)
+  assert.deepEqual(forbidden(f.calls), [])
+})
+
+test('navigated:true without revealedHere (a CLI that routed to the host) is not opened', async () => {
+  const f = fake({ ps: { 'env-one': () => psOf() }, switched: { focus: { navigated: true } } })
+  const r = await main.openRemoteAgent(f, input(ONE))
+  assert.equal(r.opened, false)
+  assert.match(r.reason ?? '', /did not show macbook-2's tab on this Mac/)
 })
 
 test('a pane without its host prefix, or from a host not paired, is refused before any command', async () => {
@@ -193,4 +232,20 @@ test('sidebar.open with a remote pane never reaches workspace.open, even when th
   assert.match(r.reason ?? '', /not paired here any more/)
   assert.deepEqual(host.callsOf('workspace.open'), [])
   await worker.deactivate()
+})
+
+test('orcaBinOf: the running Orca\'s own CLI first, then the fixed path, then PATH', () => {
+  const OWN = '/Applications/Orca 9.9.9.app/Contents/Resources/bin/orca'
+  const FIXED = '/Applications/Orca.app/Contents/Resources/bin/orca'
+  const has = (...paths: string[]) => (p: string) => paths.includes(p)
+  const main1 = '/Applications/Orca 9.9.9.app/Contents/MacOS/Orca'
+  const helper = '/Applications/Orca 9.9.9.app/Contents/Frameworks/Orca Helper (Plugin).app/Contents/MacOS/Orca Helper (Plugin)'
+  assert.equal(main.orcaBinOf({}, main1, has(OWN, FIXED)), OWN) // a space and a version in the app name
+  assert.equal(main.orcaBinOf({}, helper, has(OWN, FIXED)), OWN) // a helper process resolves to the outer app, not the helper app
+  assert.equal(main.orcaBinOf({ ORCA_CLI_COMMAND: '/opt/x/orca' }, main1, has('/opt/x/orca', OWN)), '/opt/x/orca')
+  assert.equal(main.orcaBinOf({ ORCA_CLI_COMMAND: '/opt/x/orca' }, main1, has(OWN)), OWN) // not executable here: skipped
+  assert.equal(main.orcaBinOf({ ORCA_CLI_COMMAND: 'orca' }, main1, has(OWN)), OWN) // not absolute: skipped
+  assert.equal(main.orcaBinOf({}, main1, has(FIXED)), FIXED)
+  assert.equal(main.orcaBinOf({}, '/usr/local/bin/node', has(FIXED)), FIXED) // not inside an app
+  assert.equal(main.orcaBinOf({}, '/usr/local/bin/node', has()), 'orca')
 })

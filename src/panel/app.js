@@ -359,7 +359,7 @@ document.addEventListener('click', (event) => {
   if (d.open) {
     // A paired host's workspace Orca could not open here comes back with where it opens instead.
     void orca.plugin.request('sidebar.open', d.remotePane ? { workspaceId: d.open, remote: { pane: d.remotePane, session: d.remoteSession || null } } : d.terminal ? { workspaceId: d.open, terminal: d.terminal } : { workspaceId: d.open })
-      .then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => {})
+      .then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => goalToast("Orca could not open that. Open it in Orca's sidebar."))
     return
   }
   if (d.resume && d.workspace) { void resumeAsleep(d.workspace, d.resume); return }
@@ -501,7 +501,7 @@ function openNth(n        )       {
   if (!t) return
   if ('coordinator' in t) void wake(t.coordinator)
   else void orca.plugin.request('sidebar.open', t.remote ? { workspaceId: t.workspaceId, remote: t.remote } : t.terminal ? { workspaceId: t.workspaceId, terminal: t.terminal } : { workspaceId: t.workspaceId })
-    .then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => {})
+    .then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => goalToast("Orca could not open that. Open it in Orca's sidebar."))
 }
 
 document.addEventListener('keydown', (e) => {
