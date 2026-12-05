@@ -6,7 +6,7 @@
 import { assert, test } from 'orca/testing'
 import { readFileSync } from 'node:fs'
 import {
-  classifyUnlinked, currentDispatch, findLostLeads, ledgerEntryOf, linkLedger, linkState, lostCause, markRestored, movedOn, relinkBackoffMs, relinkDecision, relinkLead,
+  classifyUnlinked, clearUnconfirmed, currentDispatch, factOf, findLostLeads, ledgerEntryOf, linkedCandidates, linkLedger, linkState, lostCause, markRestored, markUnconfirmed, movedOn, relinkBackoffMs, relinkDecision, relinkLead,
   reattachNote, reattachPlan, RELINK_BODY, RELINK_SUBJECT, REOPEN_SUBJECT, rememberLeads, resumeRoute, sameConversation, sendReattachNote, stoppedCandidates, unlinkedCandidates, unlinkedWords,
   type DispatchFact, type LeadLedger, type LeadRecord, type LiveProbe, type RelinkMemory, type UnlinkedReason
 } from './lost-leads.ts'
@@ -397,4 +397,117 @@ test('a moved-on lost lead’s menu leads with Reattach (or why not), then Dismi
   const menu = app.slice(app.indexOf('function lostMenu('), app.indexOf('function lostMenu(') + 2400)
   const at = (s: string) => menu.indexOf(s)
   assert.ok(at("label: 'Restore'") < at("label: 'Reattach'") && at("label: 'Reattach'") < at("label: 'Dismiss'") && at("label: 'Dismiss'") < at("label: 'Remove worktree'"), 'Restore or Reattach first, then Dismiss and Remove worktree')
+})
+
+// ---------- a lead Orca still links by its pane, and a relink whose result is unclear ----------
+// The live case: a lead's dispatch (status dispatched, worker unsupervised, stage context_only) names a
+// terminal handle that is gone, while the lead runs in the same pane under a new handle. The sidebar took
+// it for unlinked and mailed it six times; each mail reached the lead as plain mail, and each receipt
+// named no new dispatch.
+
+const PANE = 'cf57606b-8095-4447-b9bb-4bbcf79c1cb6:d3f78c36-6fcb-4419-9900-97f655bf4f52'
+const SAME_PANE_SHOWN = { dispatch: { id: 'ctx_b', runId: 'run_1', taskId: 'task_ctx_b', status: 'dispatched', assigneeHandle: 'term_381788ce', assigneePaneKey: PANE }, worker: { state: 'unsupervised', stage: 'context_only', lastError: null } }
+const ctxFor = (ledger: LeadLedger, over: Partial<Parameters<typeof classifyUnlinked>[1]> = {}) => ({ facts: new Map([['ctx_b', fact()]]), tasks: new Map([['run_1', [{ id: 'task_ctx_b', status: 'blocked' }]]]), live: new Map([['term_coord', 'tab:coord'], ['term_new', PANE]]), runs: [{ id: 'run_1', terminal: 'term_coord' }], ledger, coordinators: [], memory: new Map(), nameOf: () => 'Orca Flow', ...over })
+
+test('a lead whose dispatch is bound to its pane is linked though the terminal it names is gone: no row mark, no relink, no mail', () => {
+  const shown = factOf(SAME_PANE_SHOWN)!
+  assert.equal(shown.pane, PANE, 'worker-show --full names the pane (assigneePaneKey)')
+  assert.equal(factOf({ dispatch: { assignee_pane_key: PANE } })!.pane, PANE, 'dispatch-show spells it assignee_pane_key')
+  const live = new Set(['term_new', 'term_coord'])
+  assert.equal(linkState(shown, 'term_new', live, PANE), 'linked', 'the same pane under a new handle')
+  assert.equal(linkState(shown, 'term_new', live), 'dead', 'without the pane: what the sidebar said before')
+  assert.equal(linkState(shown, 'term_new', live, 'tab-other:1'), 'dead', 'another pane: still dead, relinked as before')
+  assert.equal(linkState({ ...shown, assignee: 'term_other' }, 'term_new', new Set(['term_other']), PANE), 'elsewhere', 'the handle it names still lives: two copies, whatever the pane')
+  assert.equal(linkState(fact({ pane: PANE }), 'term_new', live, PANE), 'dead', 'a stopped dispatch stays dead in its old pane: relinked as before')
+  // The scan: a candidate (no dispatch on its pane in Orca's lineage), linked after all.
+  const ledger: LeadLedger = { ctx_b: record('ctx_b', { conversation: CLAUDE }) }
+  const candidates = unlinkedCandidates([probe('new', { paneKey: PANE })], ledger, new Map())
+  assert.equal(candidates.length, 1)
+  assert.deepEqual(classifyUnlinked(candidates, ctxFor(ledger, { facts: new Map([['ctx_b', shown]]) })), [], 'not unlinked: no row mark, no relink')
+  assert.deepEqual(linkedCandidates(candidates, new Map([['ctx_b', shown]]), live), ['ctx_b'], 'so an unclear-relink mark of it can go')
+  const rows = withUnlinked([row([agent(PANE)])], classifyUnlinked(candidates, ctxFor(ledger, { facts: new Map([['ctx_b', shown]]) })))
+  assert.equal(rows[0].agents[0].unlinked, undefined, 'its row is not Unlinked')
+})
+
+const unclearOrca = (calls: string[][], answers: { shown?: Record<string, unknown>; workers?: unknown[] } = {}) => async (args: string[]): Promise<any> => {
+  calls.push(args)
+  if (args[1] === 'send') return { delivery: 'unknown' }
+  if (args[1] === 'worker-show') return answers.shown?.[args[3]] ?? null
+  if (args[1] === 'worker-list') return { workers: answers.workers ?? [] }
+  return { ok: true }
+}
+const paneTarget = { ...target, terminal: 'term_new', pane: PANE }
+
+test('relink with an unclear receipt: checked, and still not linked is unconfirmed, never a failure to retry', async () => {
+  const calls: string[][] = []
+  const out = await relinkLead(unclearOrca(calls, { shown: { ctx_81c062f3bbcd: { dispatch: { assigneeHandle: 'term_old', status: 'failed' }, worker: { state: 'stopped', stage: 'process_stopped' } } } }), paneTarget, 'term_coord')
+  assert.equal(out.ok, false)
+  assert.equal(out.code, 'unconfirmed')
+  assert.match(out.error!, /Orca took the message \(delivery: unknown\) but no new dispatch is bound to the terminal it runs in/)
+  assert.deepEqual(calls.map((c) => c[1]), ['send', 'worker-show', 'worker-list'], 'read again, nothing else sent, the old task left alone')
+  // The memory startRelink keeps for it: no automatic send again, long after the old backoff, from any sender.
+  const memory: RelinkMemory = { failures: 1, at: 1_000_000, sender: 'term_coord', code: 'unconfirmed', error: out.error!, dispatchId: 'ctx_b', paneKey: PANE }
+  for (const later of [61_000, 2 * 3_600_000, 30 * 86_400_000]) assert.equal(reason(decide({ memory }, 1_000_000 + later)), 'unconfirmed')
+  assert.equal(reason(decide({ memory, sender: 'term_coord_new' }, 1_000_000 + 61_000)), 'unconfirmed', 'nor from another coordinator terminal')
+  assert.equal(reason(decide({ memory, movedOn: RETRIED })), 'moved_on', 'a moved-on task still says so, with Reattach')
+  // Its row: what to do, not "tries again later".
+  const ledger: LeadLedger = { ctx_b: record('ctx_b', { conversation: CLAUDE }) }
+  const candidates = unlinkedCandidates([probe('new', { paneKey: PANE })], ledger, new Map())
+  const [u] = classifyUnlinked(candidates, ctxFor(ledger, { memory: new Map([[candidates[0].key, memory]]), now: 1_000_000 + 7 * 3_600_000 }))
+  assert.deepEqual(u.decision, { relink: false, reason: 'unconfirmed' })
+  assert.equal(u.unlinked.label, 'Unlinked · check its chat')
+  assert.match(u.unlinked.detail, /sent it "Your coordinator link was restored", but Orca did not confirm a new link/)
+  assert.match(u.unlinked.detail, /may still have reached it: check its chat/)
+  assert.match(u.unlinked.detail, /does not send it again on its own, and no sidebar action resends it/)
+  assert.ok(!/tries again later/.test(u.unlinked.detail))
+  assert.match(unlinkedMark(u.unlinked), /class="rstatus unlinked warn"/, 'the user must look: warns')
+  // An unclear relink of another dispatch or pane holds nothing back.
+  const other = { ...memory, dispatchId: 'ctx_a' }
+  assert.equal(classifyUnlinked(candidates, ctxFor(ledger, { memory: new Map([[candidates[0].key, other]]) }))[0].unlinked.reason, 'relinking')
+  const elsewhere = unlinkedCandidates([probe('new', { paneKey: 'tab-new:2' })], ledger, new Map())
+  assert.equal(classifyUnlinked(elsewhere, ctxFor(ledger, { memory: new Map([[elsewhere[0].key, memory]]) }))[0].unlinked.reason, 'relinking', 'resumed in another pane: a fresh process, relinked as usual')
+})
+
+test('relink with an unclear receipt that is linked when read again: success, nothing sent again', async () => {
+  // Its old dispatch now bound to the pane it runs in.
+  const calls: string[][] = []
+  const out = await relinkLead(unclearOrca(calls, { shown: { ctx_81c062f3bbcd: SAME_PANE_SHOWN } }), paneTarget, 'term_coord')
+  assert.deepEqual(out, { dispatchId: 'ctx_81c062f3bbcd', ok: true })
+  assert.deepEqual(calls.map((c) => c[1]), ['send', 'worker-show'])
+  // A follow-up of the old dispatch bound to its terminal: the relink took, recorded and kept open as usual.
+  const later: string[][] = []
+  const workers = [{ dispatchId: 'ctx_old_done', terminal: 'term_new', workerState: 'succeeded' }, { dispatchId: 'ctx_f', taskId: 'task_f', terminal: 'term_new', workerState: 'ready' }, { dispatchId: 'ctx_x', terminal: 'term_x', workerState: 'ready' }]
+  const shown = { ctx_81c062f3bbcd: { dispatch: { status: 'failed' }, worker: { state: 'stopped' } }, ctx_f: { dispatch: { id: 'ctx_f', taskId: 'task_f', followUpOf: 'ctx_81c062f3bbcd' } } }
+  const took = await relinkLead(unclearOrca(later, { shown, workers }), paneTarget, 'term_coord')
+  assert.equal(took.ok, true)
+  assert.deepEqual(took.restored, { dispatchId: 'ctx_f', taskId: 'task_f', terminal: 'term_new', delivery: 'follow_up' })
+  assert.deepEqual(later.map((c) => c[1]), ['send', 'worker-show', 'worker-list', 'worker-show', 'worker-keep-open', 'task-update'], 'only the live dispatch on its terminal is read')
+  assert.equal(later.filter((c) => c[1] === 'send').length, 1)
+})
+
+test('an unclear relink is kept in the ledger: a restart does not resend it; a new dispatch, a seen link or another pane clears it', () => {
+  const mark = { at: '2026-11-30T10:00:00.000Z', paneKey: PANE, error: 'Orca took the message (delivery: unknown) but no new dispatch is bound to the terminal it runs in.' }
+  const ledger = markUnconfirmed({ ctx_b: record('ctx_b', { conversation: CLAUDE }) }, 'ctx_b', mark)
+  assert.deepEqual(ledger.ctx_b.relinkUnconfirmed, mark)
+  assert.equal(markUnconfirmed(ledger, 'nope', mark), ledger, 'no entry: unchanged')
+  // After a restart the relink memory is empty: the ledger's mark still holds it back, past any backoff.
+  const candidates = unlinkedCandidates([probe('new', { paneKey: PANE })], ledger, new Map())
+  const [u] = classifyUnlinked(candidates, ctxFor(ledger, { now: Date.parse('2026-12-03T10:00:00Z') }))
+  assert.deepEqual(u.decision, { relink: false, reason: 'unconfirmed' })
+  assert.match(u.unlinked.detail, /no new dispatch is bound to the terminal it runs in\)/, 'with what Orca answered')
+  const busy = unlinkedCandidates([probe('new', { paneKey: PANE, state: 'working' })], ledger, new Map())
+  assert.equal(classifyUnlinked(busy, ctxFor(ledger))[0].unlinked.reason, 'unconfirmed', 'busy or idle: never sent on its own')
+  assert.equal(classifyUnlinked(candidates, ctxFor(ledger, { tasks: new Map([['run_1', [{ id: 'task_ctx_b', status: 'completed' }]]]) }))[0].unlinked.reason, 'moved_on', 'its task moved on: unchanged, Reattach offered')
+  // Resumed in another pane: a new process, relinked as usual.
+  assert.equal(classifyUnlinked(unlinkedCandidates([probe('new', { paneKey: 'tab-new:2' })], ledger, new Map()), ctxFor(ledger))[0].unlinked.reason, 'relinking')
+  // A new dispatch for the conversation (its coordinator mailed it, Resume, Reattach): the mark does not follow.
+  const moved = linkLedger(ledger, 'ctx_b', { dispatchId: 'ctx_c', taskId: 't_c', paneKey: PANE, conversation: CLAUDE }, TODAY)
+  assert.equal(moved.ctx_b.relinkUnconfirmed, undefined)
+  assert.equal(moved.ctx_c.relinkUnconfirmed, undefined)
+  // Seen linked under that same dispatch (its pane bound in Orca's lineage): the entry is written without it.
+  const seen = rememberLeads([row([agent(PANE)])], lineage([[PANE, { dispatchId: 'ctx_b' }]]), ledger, TODAY, () => CLAUDE)!
+  assert.equal(seen.ctx_b.relinkUnconfirmed, undefined)
+  // Linked by its pane (linkedCandidates), or a confirmed relink: cleared by hand.
+  assert.equal(clearUnconfirmed(ledger, ['ctx_b'])!.ctx_b.relinkUnconfirmed, undefined)
+  assert.equal(clearUnconfirmed(moved, ['ctx_b', 'ctx_c']), null, 'nothing to clear: not written')
 })

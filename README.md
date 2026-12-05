@@ -297,10 +297,16 @@ a lead's process exits and its conversation runs again in a new terminal (`claud
 on its Asleep row), it has no dispatch and cannot reach its coordinator. The sidebar recognises it
 by its provider conversation and, once it is idle, relinks it: it mails the lead's old dispatch from
 its coordinator, and Orca binds a new dispatch to the terminal the lead runs in and types the new
-IDs into it. Until then its row says "Unlinked" and why: it relinks when idle, its coordinator is
+IDs into it. A lead whose dispatch Orca still binds to the pane it runs in is linked, even when the
+terminal handle that dispatch names is gone (Orca reopened the pane under a new one): it is never
+marked or mailed. Until then its row says "Unlinked" and why: it relinks when idle, its coordinator is
 asleep (open it), its coordinator no longer holds its run (run `orca-flow resume` there), its task
 moved on (Reattach, as above), or the last relink failed (with Orca's error; it tries again
-later, waiting longer each time). Resume on an Asleep lead row uses the same mail when its
+later, waiting longer each time). When Orca takes the mail but its receipt names no new dispatch, the
+sidebar reads Orca again: linked after all is success; otherwise the row says "Unlinked · check its
+chat", since the message may have reached the lead, and the sidebar never sends it again on its own
+while the lead runs in that pane, across restarts too (`relinkUnconfirmed` in `leads.json`), until the
+lead runs under a new dispatch. Resume on an Asleep lead row uses the same mail when its
 coordinator is open, so the lead comes back linked; otherwise it resumes without its link and says
 why.
 
