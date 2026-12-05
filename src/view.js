@@ -1428,7 +1428,7 @@ function upNext(placed          , all             , coordinators               ,
     if (!open) return head
     const about = aboutOf(p)
     // A paired host's session opens only in Orca's own sidebar: the button says where, and opens nothing.
-    const jump = p.row.host && !p.row.openId
+    const jump = p.row.host && !p.row.openId && !p.a.hostTerminal
       ? `<button class="jump" aria-disabled="true" data-remote-jump data-tip="${esc(remoteTip(p.row))}">Open in Orca's sidebar, under ${esc(p.row.host.name)}</button>`
       : `<button class="jump" ${openAttrs(p)}>Jump to session</button>`
     return `${head}<div class="brief">${about ? `<div class="about">${esc(about)}</div>` : ''}<div class="glance"><span class="kicker">${esc(needsLabel(p))}</span><span>${esc(glanceOf(p))}</span>${replyOf(p) ? `<span class="reply">Reply: ${esc(replyOf(p))}</span>` : ''}</div><div class="jumps">${jump}${reviewPr(p)}</div></div>`
@@ -1590,7 +1590,8 @@ export function asleepMenuHead(row              )                               
  */
 const openAttrs = (p        , coordinators                = []) =>
   // One Orca lists (openId) opens by its row id: the worker opens it by that id, or says where it opens if Orca refuses.
-  p.row.host ? (p.row.openId ? `data-open="${esc(p.row.id)}"` : `aria-disabled="true" data-tip="${esc(remoteTip(p.row))}"`)
+  // A live agent with a terminal handle opens its own tab, by its host-qualified pane (the worker re-reads that host at click time).
+  p.row.host ? (p.a.hostTerminal ? `data-open="${esc(p.row.id)}" data-remote-pane="${esc(p.a.paneKey)}" data-remote-session="${esc(p.a.orcaSession ?? '')}"` : p.row.openId ? `data-open="${esc(p.row.id)}"` : `aria-disabled="true" data-tip="${esc(remoteTip(p.row))}"`)
   : p.row.lostLead ? `${(p.row.lostLead               ).checking ? 'aria-disabled="true" data-lost-checking' : p.row.lostLead.movedOn && p.row.lostLead.sender ? 'data-reattach-lost' : 'data-restore'}="${esc(p.row.lostLead.dispatchId)}" data-tip="${esc(lostTip(p.row.lostLead, coordinatorName(p.row.lostLead.coordinator, coordinators)))}"`
   : asleep(p.row) ? (p.row.resumeId ? `data-resume="${esc(p.a.paneKey)}" data-workspace="${esc(p.row.id)}" data-tip="Asleep: click to resume this conversation"` : `aria-disabled="true" data-tip="${esc(NO_RESUME_ID)}"`)
   : p.row.coordinator && p.row.coordinatorMember && p.row.liveTerminals === 0 ? `data-coordinator="${esc(p.row.coordinator)}"`
@@ -1937,12 +1938,14 @@ export const FOLDED_KEY = 'folded'
  */
 export function chatTargets(snap                                                                                               , folded                      = new Set())               {
   // A paired host's row takes a number only when Orca can open it here (openId).
-  const openable = snap.rows.some((r) => r.host && !r.openId) ? { ...snap, rows: snap.rows.filter((r) => !r.host || r.openId) } : snap
+  const reachable = (r                          ) => !r.host || !!r.openId || r.agents.some((a) => a.hostTerminal)
+  const openable = snap.rows.some((r) => !reachable(r)) ? { ...snap, rows: snap.rows.filter(reachable) } : snap
   return treeBlocks(openable).flatMap(({ c, lines, auxiliary })               => [
     ...(auxiliary ? [{ key: `agent:${auxiliary.p.a.paneKey}`, workspaceId: auxiliary.p.row.id, terminal: auxiliary.p.a.terminal  }] : c.you ? [] : [{ key: `coordinator:${c.key}`, coordinator: c.key }]),
     // A slept lead heading its open workers takes no number: a key press never resumes it unseen.
-    ...(folded.has(auxiliary ? auxiliaryKey(auxiliary.p) : c.key) ? [] : shownLines(lines, folded).filter(({ p }) => !asleep(p.row)).map(({ p })             => p.row.coordinator
+    ...(folded.has(auxiliary ? auxiliaryKey(auxiliary.p) : c.key) ? [] : shownLines(lines, folded).filter(({ p }) => !asleep(p.row) && !(p.row.host && !p.row.openId && !p.a.hostTerminal)).map(({ p })             => p.row.coordinator
       ? { key: `agent:${p.a.paneKey}`, coordinator: p.row.coordinator }
+      : p.row.host && p.a.hostTerminal ? { key: `agent:${p.a.paneKey}`, workspaceId: p.row.id, remote: { pane: p.a.paneKey, session: p.a.orcaSession } }
       : { key: `agent:${p.a.paneKey}`, workspaceId: p.row.id, ...(p.a.terminal ? { terminal: p.a.terminal } : {}) }))
   ]).slice(0, CHAT_KEYS)
 }

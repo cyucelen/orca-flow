@@ -474,7 +474,10 @@ export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], 
   const rows = (remote?.worktrees ?? []).flatMap(({ host, worktrees }) => fromPs(worktrees).map((r): WorkspaceRow => {
     const { bot: _bot, ...row } = r
     const openId = remoteOpenId(listed, host.id, r.path)
-    const agents = r.agents.map((a) => {
+    // The host's terminal handle sits in the ps agent's `address`; it is only a flag here (the click resolves it fresh).
+    const withHandle = new Set(worktrees.flatMap((w) => w.agents ?? []).filter((a) => a.paneKey && typeof a.address === 'string' && a.address).map((a) => a.paneKey))
+    const agents = r.agents.map((a0) => {
+      const a = withHandle.has(a0.paneKey) ? { ...a0, hostTerminal: true } : a0
       const summary = remoteSummary(summaries, host.id, a)
       return summary ? { ...a, summary, title: titleOk(summary.title) ? summary.title : a.title } : a
     })
@@ -542,6 +545,62 @@ export function remoteSummary(summaries: Store['summaries'], hostId: string, a: 
 /** Pure: the plugin workspace id a paired host's row (by its `remote:` id) opens by, when Orca lists it; else null. */
 export const remoteOpenTarget = (rows: WorkspaceRow[], workspaceId: string): string | null =>
   (workspaceId.startsWith('remote:') && rows.find((r) => r.host && r.id === workspaceId)?.openId) || null
+
+/**
+ * Pure: which terminal handle on a paired host an exact click switches to, from that host's FRESH `worktree ps` rows
+ * (not re-keyed). `pane` is the agent's pane on that host (the re-keyed paneKey without the host prefix), `session` the
+ * Orca session id the clicked row carried. Only an exact match opens: the pane is still listed once, still the same Orca
+ * session, still has a live PTY, and its `address` is not shared with another agent on that host (handles are unique per
+ * host, not across hosts, and a repeated one cannot say which tab is meant). Never another pane of the same workspace.
+ * `closed`: the session is gone or changed (say so, open nothing); `unclear`: it cannot be told apart (say so).
+ */
+export type RemoteOpenPlan = { ok: true; address: string } | { ok: false; kind: 'closed' | 'unclear'; why: string }
+export function remoteOpenAddress(worktrees: PsWorktree[], pane: string, session: string | null | undefined): RemoteOpenPlan {
+  const all = worktrees.flatMap((w) => w.agents ?? [])
+  const hits = all.filter((a) => a.paneKey === pane)
+  if (!hits.length) return { ok: false, kind: 'closed', why: 'its pane is no longer there' }
+  if (hits.length > 1) return { ok: false, kind: 'unclear', why: 'its pane is listed more than once' }
+  const a = hits[0]
+  if ((a.orcaSessionId ?? null) !== (session ?? null)) return { ok: false, kind: 'closed', why: 'that conversation has changed' }
+  if (a.hasLivePty !== true) return { ok: false, kind: 'closed', why: 'it has no live terminal' }
+  const address = typeof a.address === 'string' && a.address ? a.address : null
+  if (!address) return { ok: false, kind: 'unclear', why: 'Orca gave it no terminal handle' }
+  if (all.filter((b) => b.address === address).length !== 1) return { ok: false, kind: 'unclear', why: 'its terminal handle is shared by another agent there' }
+  return { ok: true, address }
+}
+
+/**
+ * Opens one paired host's agent tab here, exactly: re-reads that host's `worktree ps` at click time (by environment id,
+ * never by name), resolves with remoteOpenAddress, then `terminal switch --environment <id> --terminal <address>`,
+ * opened only when Orca reports `focus.navigated: true`. Navigation only: never `workspace.open` after a miss, never
+ * another pane, never a launch or resume. `reason` is the toast.
+ */
+export async function openRemoteAgent(
+  io: { hosts: { host: { id: string; name: string; environmentId: string } }[]; run: (args: string[], options?: { timeoutMs?: number }) => Promise<any>; log?: (line: string) => void },
+  input: { pane: string; session?: string | null }
+): Promise<{ opened: boolean; reason?: string }> {
+  const bar = input.pane.indexOf('|')
+  const hostId = input.pane.startsWith('runtime:') && bar > 0 ? input.pane.slice(0, bar) : null
+  const pane = hostId ? input.pane.slice(bar + 1) : ''
+  const target = hostId ? io.hosts.find((h) => h.host.id === hostId)?.host : undefined
+  if (!target || !pane) return { opened: false, reason: "That host is not paired here any more. Open it in Orca's sidebar." }
+  const where = `Open it in Orca's sidebar, under ${target.name}.`
+  let ps: any
+  try { ps = await io.run(['worktree', 'ps', '--environment', target.environmentId], { timeoutMs: 10_000 }) }
+  catch (e) { return { opened: false, reason: `${target.name} did not answer (${safeReason(e)}). ${where}` } }
+  const plan = remoteOpenAddress(Array.isArray(ps?.worktrees) ? ps.worktrees : [], pane, input.session)
+  if (!plan.ok) {
+    return { opened: false, reason: plan.kind === 'closed' ? `That session is closed on ${target.name} (${plan.why}).` : `Orca Flow cannot tell which tab on ${target.name} that is (${plan.why}). ${where}` }
+  }
+  try {
+    const res = await io.run(['terminal', 'switch', '--environment', target.environmentId, '--terminal', plan.address], { timeoutMs: 20_000 })
+    if (res?.focus?.navigated === true) return { opened: true }
+    return { opened: false, reason: `Orca did not show ${target.name}'s tab here (no window on this Mac shows that host). ${where}` }
+  } catch (e) {
+    io.log?.(`terminal switch on ${target.name} failed: ${safeReason(e)}`)
+    return { opened: false, reason: `Orca could not switch to ${target.name}'s tab (${safeReason(e)}). ${where}` }
+  }
+}
 
 /** Why a paired host's listed workspace did not open here, and where it opens instead (safe to show). */
 export function remoteOpenFailed(rows: WorkspaceRow[], workspaceId: string, e: unknown, hostName?: string): string {
@@ -692,7 +751,7 @@ export async function openAgent(
 export async function openNthChat(
   targets: ChatTarget[],
   n: number,
-  open: { coordinator: (key: string) => Promise<{ ok: boolean; error?: string }>; chat: (input: { workspaceId: string; terminal?: string }) => Promise<unknown> }
+  open: { coordinator: (key: string) => Promise<{ ok: boolean; error?: string }>; chat: (input: { workspaceId: string; terminal?: string; remote?: { pane: string; session?: string | null } }) => Promise<unknown> }
 ): Promise<string | undefined> {
   const t = targets[n - 1]
   if (!t) return `Orca Flow has no chat ${n}`
@@ -700,7 +759,7 @@ export async function openNthChat(
     const r = await open.coordinator(t.coordinator)
     return r.ok ? undefined : r.error
   }
-  const opened = await open.chat(t.terminal ? { workspaceId: t.workspaceId, terminal: t.terminal } : { workspaceId: t.workspaceId }) as { opened?: boolean; reason?: string } | undefined
+  const opened = await open.chat(t.remote ? { workspaceId: t.workspaceId, remote: t.remote } : t.terminal ? { workspaceId: t.workspaceId, terminal: t.terminal } : { workspaceId: t.workspaceId }) as { opened?: boolean; reason?: string } | undefined
   return opened?.opened === false ? opened.reason : undefined
 }
 
@@ -2719,7 +2778,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   // The clicked agent's tab is in front now: move the border at once, not at the panel's next look.
-  const openChat = async (input: { workspaceId: string; terminal?: string }): Promise<{ opened: boolean; reason?: string }> => {
+  const openChat = async (input: { workspaceId: string; terminal?: string; remote?: { pane: string; session?: string | null } }): Promise<{ opened: boolean; reason?: string }> => {
+    // A live paired-host agent with a terminal handle: that exact tab, decided fresh (never a workspace.open fallback).
+    if (input.remote) {
+      const result = await openRemoteAgent({ hosts: hostPoller?.targets() ?? [], run: hostPolling.run ?? run, log: (line) => orca.log(line) }, input.remote)
+      if (result.opened) void (focusReading ?? Promise.resolve()).then(rereadFocus)
+      return result
+    }
     // A paired host's row Orca lists here opens by its plugin workspace id (its terminals are that host's: none to switch to).
     const openId = remoteOpenTarget(latest?.rows ?? [], input.workspaceId)
     if (openId) {
