@@ -503,7 +503,9 @@ export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], 
     const agents = r.agents.map((a0) => {
       const a = withHandle.has(a0.paneKey) ? { ...a0, hostTerminal: true } : a0
       const summary = remoteSummary(summaries, host.id, a)
-      return summary ? { ...a, summary, title: titleOk(summary.title) ? summary.title : a.title } : a
+      // A card written without the task Orca dispatched this agent with named it from one turn: Orca's name stands.
+      const named = !a.task || (summary as { task?: string } | null)?.task === a.task
+      return summary ? { ...a, summary, title: named && titleOk(summary.title) ? summary.title : a.title } : a
     })
     return { ...row, agents, priority: highest(agents.map((a) => a.summary?.priority)), active: false, host, ...(openId ? { openId } : {}) }
   }))
@@ -650,7 +652,7 @@ export function shownRemoteTurnPanes(host: { id: string; name: string; pairedDev
 }
 
 /** A paired host's finished turn as a summary job: no transcript (summarizeRemote reads only the turn). */
-export const remoteSummaryJob = (t: RemoteTurn): Job => ({ pane: t.pane, transcript: '', worktreeId: t.worktreeId, remote: { hostId: t.hostId, prompt: t.prompt, lastAssistant: t.lastAssistant, at: t.at, key: t.key, orcaSession: t.orcaSession } })
+export const remoteSummaryJob = (t: RemoteTurn): Job => ({ pane: t.pane, transcript: '', worktreeId: t.worktreeId, remote: { hostId: t.hostId, prompt: t.prompt, lastAssistant: t.lastAssistant, at: t.at, key: t.key, orcaSession: t.orcaSession, task: t.task } })
 
 /** A workspace as the plugin API's `workspace.list` gives it; `hostId` is absent on an Orca that lists only its own. */
 export type ListedWorkspace = { id: string; path: string; hostId?: string | null }

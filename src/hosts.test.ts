@@ -342,7 +342,11 @@ test('remote turns: one per finished turn, none while working, none for repeated
   assert.deepEqual(t.take(host, agentRow({ state: 'done', lastAssistantMessage: '' }), 2), [], 'none without a final message')
   const [turn, ...more] = t.take(host, agentRow({ state: 'done', lastAssistantMessage: 'All green: 3 PRs merged.', updatedAt: 50 }), 3)
   assert.equal(more.length, 0)
-  assert.deepEqual(turn, { pane: 'runtime:env-caca|tab1:leaf1', hostId: host, worktreeId: 'remote:runtime:env-caca|repo1::/Users/me/reputation', prompt: 'whats statuss', lastAssistant: 'All green: 3 PRs merged.', at: 50, key: turnKey('All green: 3 PRs merged.'), orcaSession: 's1', agentType: 'claude' })
+  assert.deepEqual(turn, { pane: 'runtime:env-caca|tab1:leaf1', hostId: host, worktreeId: 'remote:runtime:env-caca|repo1::/Users/me/reputation', prompt: 'whats statuss', lastAssistant: 'All green: 3 PRs merged.', at: 50, key: turnKey('All green: 3 PRs merged.'), orcaSession: 's1', agentType: 'claude', task: null })
+  // A dispatched agent's turn carries its Orca task title (taskTitle, else displayName), for the summary's title.
+  assert.equal(endedTurns(host, agentRow({ state: 'done', lastAssistantMessage: 'x', taskTitle: 'Role tags and analytics' }), {}, 1)[0].task, 'Role tags and analytics')
+  assert.equal(endedTurns(host, agentRow({ state: 'done', lastAssistantMessage: 'x', displayName: 'Deal screens' }), {}, 1)[0].task, 'Deal screens')
+  assert.equal(endedTurns(host, agentRow({ state: 'done', lastAssistantMessage: 'x', taskTitle: '  ' }), {}, 1)[0].task, null)
   for (let i = 0; i < 3; i++) assert.deepEqual(t.take(host, agentRow({ state: 'done', lastAssistantMessage: 'All green: 3 PRs merged.' }), 4 + i), [], 'the same turn polled again')
   // Waiting on the user after a new message: that is a turn end too, once.
   assert.equal(t.take(host, agentRow({ state: 'waiting', lastAssistantMessage: 'Ship it?' }), 10).length, 1)

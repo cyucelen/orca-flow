@@ -30,7 +30,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path'
 import { pairedDeviceIds, pairedHosts, probeHost, PROBE_TIMEOUT_MS, REMOTE_WORKER_CAPABILITY, safeReason, STALE_AFTER_MS, type HostMemory, type PairedHost } from '../skills/orca-flow/scripts/hosts.mjs'
 import type { HostView } from './protocol.ts'
-import type { PsWorktree } from './worker.ts'
+import type { PsAgent, PsWorktree } from './worker.ts'
 
 export const ENV_EVERY_MS = 5 * 60_000
 export const PROBE_EVERY_MS = 60_000
@@ -331,7 +331,13 @@ export type HostPoller = ReturnType<typeof createHostPoller>
  * `pane` is host-prefixed (relabelWorktrees), `worktreeId` the row's id (`remote:…`), `key` the hash
  * of the message.
  */
-export type RemoteTurn = { pane: string; hostId: string; worktreeId: string; prompt: string; lastAssistant: string; at: number; key: string; orcaSession: string | null; agentType: string | null }
+export type RemoteTurn = { pane: string; hostId: string; worktreeId: string; prompt: string; lastAssistant: string; at: number; key: string; orcaSession: string | null; agentType: string | null; /** Orca's task title for the agent (`taskTitle`, else `displayName`), when it was dispatched with one. */ task: string | null }
+
+/** Pure: Orca's task title for a paired host's agent, as fromPs reads it into AgentInfo.task; null when it has none. */
+export const remoteTask = (a: Pick<PsAgent, 'taskTitle' | 'displayName'>): string | null => {
+  const t = a.taskTitle ?? a.displayName ?? null
+  return typeof t === 'string' && t.trim() ? t : null
+}
 
 /** Pure: the hash a turn is known by (its final message), so one message is summarized once. */
 export const turnKey = (message: string) => createHash('sha256').update(message).digest('hex').slice(0, 24)
@@ -354,7 +360,7 @@ export function endedTurns(hostId: string, worktrees: PsWorktree[], seen: Record
       if (!a.paneKey || !message || !turnOver(a)) continue
       const key = turnKey(message)
       if (seen[a.paneKey] === key) continue
-      out.push({ pane: a.paneKey, hostId, worktreeId: `remote:${w.worktreeId}`, prompt: typeof a.prompt === 'string' ? a.prompt : '', lastAssistant: message, at: typeof a.updatedAt === 'number' ? a.updatedAt : at, key, orcaSession: a.orcaSessionId ?? null, agentType: a.agentType ?? null })
+      out.push({ pane: a.paneKey, hostId, worktreeId: `remote:${w.worktreeId}`, prompt: typeof a.prompt === 'string' ? a.prompt : '', lastAssistant: message, at: typeof a.updatedAt === 'number' ? a.updatedAt : at, key, orcaSession: a.orcaSessionId ?? null, agentType: a.agentType ?? null, task: remoteTask(a) })
     }
   }
   return out
