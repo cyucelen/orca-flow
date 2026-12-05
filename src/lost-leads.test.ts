@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { continuedDispatches, findLostLeads, leadsOfPath, worktreeGone, genericTitle, lostInRestart, lostScanSettled, markDismissed, markRestored, ownRestored, placeAll, placeLostLead, provisionalLeads, readRecoveredLeads, readShown, rememberLeads, repoOf, restartCandidates, RESTART_ERROR, stoppedCandidates, RESTORE_BODY, restoreFits, restoreLead, senderFor, writeShown, type FoundLead, type LeadLedger, type LeadRecord } from './lost-leads.ts'
 import { COORDINATORS, LIVE, NEWEST, NOW, OWNERS, RECOVERED, RETAINED, RUNS, SHOWN, TASKS } from './lost-leads-fixture.ts'
-import { emptyUi, lostMenuPlan, lostTip, render } from './view.ts'
+import { emptyUi as closedUi, lostMenuPlan, lostTip, render } from './view.ts'
+/** These tests read sleeping coordinators' rows, so their UI keeps the "Sleeping coordinators" line open. */
+const emptyUi = () => ({ ...closedUi(), sleepingOpen: true })
 import { expectedRuns, lostLeadsOf, restartLeadsOf, shownNow, stillLost } from './worker.ts'
 import type { AgentInfo, Capacity, LostLead, Snapshot, WorkspaceRow } from './protocol.ts'
 

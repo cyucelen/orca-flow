@@ -3,7 +3,7 @@ import { askKey } from './coordinator-sessions.ts'
 import { assert, test } from 'orca/testing'
 import { readFileSync } from 'node:fs'
 import type { AgentInfo, AgentSummary, HostView, LinearData, LinearIssue, Snapshot, WorkspaceRow } from './protocol.ts'
-import { asleepMenuHead, NO_RESUME_ID, hostChip, hostsCard, localView, roomFor, upNextOrder, type UiState, adoptionWarning, explainError, failedStatus, ownershipRefusal, wakeDisplay, coordinatorOrder, LINEAR_ROWS, askingRows, askKindOf, BRANCH_COLORS, nodeOf, branchColor, character, laneColor, chatDigit, chatTargets, colorSlots, esc, emptyUi, faceOf, fitLabel, textWidth, finishedAgents, freeLooks, gaugesOf, prBadge, render, updateButton } from './view.ts'
+import { asleepMenuHead, NO_RESUME_ID, hostChip, hostsCard, localView, roomFor, upNextOrder, type UiState, adoptionWarning, explainError, failedStatus, ownershipRefusal, wakeDisplay, coordinatorOrder, LINEAR_ROWS, askingRows, askKindOf, BRANCH_COLORS, nodeOf, branchColor, character, laneColor, chatDigit, chatTargets, colorSlots, esc, emptyUi as closedUi, faceOf, fitLabel, textWidth, finishedAgents, freeLooks, gaugesOf, prBadge, render, updateButton } from './view.ts'
 import type { CockpitStats } from './protocol.ts'
 import { pressGate } from './panel/press.ts'
 import { openerToggle } from './panel/opener.ts'
@@ -13,6 +13,8 @@ import { removeWorktree } from './cockpit.ts'
 
 const noMatch = (text: string, re: RegExp, message?: string) => assert.ok(!re.test(text), message ?? `unexpected ${re}`)
 /** The tree and, pinned under it, what asks you (Up next), in the order the page shows them. */
+/** The tests' default UI keeps the "Sleeping coordinators" line open (the older tests read sleeping coordinators' rows); closedUi() is the real default. */
+const emptyUi = (): UiState => ({ ...closedUi(), sleepingOpen: true })
 const page = (s: Snapshot, ui: UiState) => { const r = render(s, ui); return r.main + r.attention }
 
 const summary = (over: Partial<AgentSummary> = {}): AgentSummary => ({
@@ -1145,7 +1147,7 @@ const awakeSnap: Snapshot = { ...snap, coordinators: snap.coordinators.map((c) =
 
 test('chat numbers follow the tree: each coordinator, its leads with their workers, your chats, then sleeping coordinators', () => {
   const sleepy = { ...awakeSnap, coordinators: [...awakeSnap.coordinators, { key: 'zzz', name: 'zzz', repos: [], workspaceId: 'ws-z' }] }
-  const targets = chatTargets(sleepy)
+  const targets = chatTargets(sleepy, new Set(), true)
   assert.deepEqual(targets.map((t) => t.key), [
     'coordinator:alpha', 'agent:p-coord', 'agent:p-dup', // alpha, its lead and the worker nested under it
     'coordinator:main', 'agent:p-hook',
@@ -1156,10 +1158,63 @@ test('chat numbers follow the tree: each coordinator, its leads with their worke
   assert.deepEqual(targets[0], { key: 'coordinator:alpha', coordinator: 'alpha' })
   assert.deepEqual(targets[1], { key: 'agent:p-coord', workspaceId: 'coord' })
   // Option+N opens the Nth row of the tree, top to bottom; the rows show no number.
-  const { main, attention } = render(sleepy, emptyUi())
+  const { main, attention } = render(sleepy, { ...emptyUi(), sleepingOpen: true })
   assert.deepEqual(treeChats(main), targets.map((t) => t.key))
   noMatch(main, /⌥|class="num"|<kbd/, 'no shortcut labels on the rows')
   noMatch(attention, /⌥|class="num"|<kbd/, 'nor in Up next')
+})
+
+// ---- the "Sleeping coordinators" line ----
+const line = (main: string) => main.match(/<div class="sleeping-coords">[\s\S]*?<\/button>/)?.[0] ?? ''
+const withSleepers = (extra: Snapshot['coordinators'] = [], rows: Snapshot['rows'] = []): Snapshot => ({ ...awakeSnap, rows: [...awakeSnap.rows, ...rows], coordinators: [...awakeSnap.coordinators, { key: 'zzz', name: 'Zed', repos: [], workspaceId: 'ws-z' }, { key: 'yyy', name: 'Why', repos: [], workspaceId: 'ws-y' }, ...extra] })
+
+test('sleeping coordinators fold under one closed line with their count', () => {
+  const s = withSleepers()
+  const { main } = render(s, closedUi())
+  assert.match(line(main), /aria-expanded="false"[\s\S]*Sleeping coordinators<\/b> <span class="muted">2<\/span>/)
+  noMatch(main, /data-coordinator="zzz"|data-coordinator="yyy"/, 'closed: the sleeping coordinators are hidden')
+  assert.ok(main.indexOf('sleeping-coords') < main.indexOf('data-new-coordinator'), 'just above New coordinator')
+  assert.ok(main.indexOf('data-coordinator="alpha"') < main.indexOf('sleeping-coords'), 'after the awake ones')
+  assert.deepEqual(coordinatorOrder(s).map((c) => c.key).slice(-2), ['zzz', 'yyy'], 'the send menu still lists them all')
+})
+
+test('opened, the line shows the same coordinator blocks, with their children', () => {
+  const lost = { ...withSleepers(), lostLeads: [{ dispatchId: 'd1', runId: 'r', taskId: 't', coordinator: 'zzz', title: 'Lost lead', agentType: 'claude', worktreeId: 'ws', path: null, repo: 'r', lostAt: 1, sender: null, cause: 'closed' }] } as unknown as Snapshot
+  const { main } = render(lost, { ...closedUi(), sleepingOpen: true })
+  assert.match(line(main), /aria-expanded="true"/)
+  assert.match(main, /data-coordinator="zzz"/)
+  assert.match(main, /data-coordinator="yyy"/)
+  assert.ok(main.indexOf('Sleeping coordinators') < main.indexOf('data-coordinator="zzz"'))
+  assert.match(main, /Lost lead/)
+})
+
+test('a sleeping coordinator with a working or asking lead stays outside the line', () => {
+  const busyRow = row('busy-ws', 'shop', [agent('p-busy', 'Busy lead', 'working', { coordinator: 'zzz' })], { coordinator: 'zzz' } as never)
+  const s = withSleepers([], [busyRow])
+  const { main } = render(s, closedUi())
+  assert.match(main, /data-coordinator="zzz"/, 'busy work is never hidden')
+  assert.match(line(main), /muted">1<\/span>/, 'only yyy is inside')
+  noMatch(main, /data-coordinator="yyy"/)
+  const done = withSleepers([], [row('busy-ws', 'shop', [agent('p-busy', 'Busy lead', 'done', { coordinator: 'zzz' })], { coordinator: 'zzz' } as never)])
+  assert.match(line(render(done, closedUi()).main), /muted">2<\/span>/, 'once its work is done it goes inside')
+})
+
+test('a coordinator that wakes leaves the line and the count drops', () => {
+  const s = withSleepers()
+  assert.match(line(render(s, closedUi()).main), /muted">2<\/span>/)
+  const woke = { ...s, coordinators: s.coordinators.map((c) => (c.key === 'zzz' ? { ...c, session: agent('p-own-zzz', 'zzz', 'done') } : c)) }
+  const { main } = render(woke, closedUi())
+  assert.match(line(main), /muted">1<\/span>/)
+  assert.match(main, /data-coordinator="zzz"/)
+  assert.ok(main.indexOf('data-coordinator="zzz"') < main.indexOf('sleeping-coords'), 'it sits with the awake ones')
+})
+
+test('chat numbers skip sleeping coordinators while the line is closed, and take them while open', () => {
+  const s = withSleepers()
+  assert.deepEqual(chatTargets(s).map((t) => t.key).filter((k) => /zzz|yyy/.test(k)), [])
+  assert.deepEqual(chatTargets(s, new Set(), true).map((t) => t.key).slice(-2), ['coordinator:zzz', 'coordinator:yyy'])
+  const busy = withSleepers([], [row('busy-ws', 'shop', [agent('p-busy', 'Busy lead', 'working', { coordinator: 'zzz' })], { coordinator: 'zzz' } as never)])
+  assert.ok(chatTargets(busy).some((t) => t.key === 'coordinator:zzz'), 'a busy one keeps its number')
 })
 
 test("a folded group's team gives its numbers to the rows below; a terminal goes along", () => {
@@ -1329,7 +1384,7 @@ test('a coordinator sorts by its own row status: a Sleeping one with a live team
   // alpha shows Sleeping (no session of its own) while its lead and worker run; main is awake.
   const s: Snapshot = { ...snap, coordinators: [snap.coordinators[0], { ...snap.coordinators[1], session: agent('p-own-main', 'main', 'done') }, { key: 'new', name: 'new', repos: [], workspaceId: null, sessions: { version: 1, current: null, members: [] } }] }
   assert.deepEqual(coordinatorOrder(s).map((c) => c.key), ['main', 'alpha', 'new'], 'awake, then Sleeping and Not started in their saved order')
-  assert.deepEqual(chatTargets(s).map((t) => t.key), [
+  assert.deepEqual(chatTargets(s, new Set(), true).map((t) => t.key), [
     'coordinator:main', 'agent:p-hook',
     'agent:p-cleanup', 'agent:p-pricing', // You
     'coordinator:alpha', 'agent:p-coord', 'agent:p-dup', // asleep, below You, with its whole team and parentage

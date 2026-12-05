@@ -2,7 +2,7 @@
 // All UI state (what is open or folded) lives here; the worker only sends data, and reads the folds
 // from storage for Option+1..9.
 
-import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, finishedAgents, freeLooks, explainError, failedStatus, heldBack, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
+import { goalsOn, asleep, asleepMenuHead, reattachMenuHead, coordinatorName, lostMenuPlan, removalFollowers, umbrellaMenuPlan, remoteSleepable, RELOAD_ALL, BOTS_UI_KEY, UP_NEXT_UI_KEY, busy, character, chatDigit, chatTargets, coordinatorCharacter, coordinatorOrder, crew, emptyUi, esc, faceOf, FOLDED_KEY, SLEEPING_OPEN_KEY, finishedAgents, freeLooks, explainError, failedStatus, heldBack, linearOn, projectDot, render, tokenSpeedOn, updateButton, wakeDisplay,                               } from '../view.js'
 import { nextText } from '../../skills/orca-flow/scripts/goal-next.mjs'
 import { goalCard, GOALS_UI_KEY, goalsUiOf, jumpTarget, liveCoordinators,               } from '../goals-view.js'
 
@@ -225,6 +225,11 @@ orca.storage.get(UP_NEXT_UI_KEY).then((stored) => {
   ui.upNextFolded = (stored                               )?.folded === true
   draw()
 }).catch(() => null)
+// The "Sleeping coordinators" line is closed unless storage says it was left open.
+orca.storage.get(SLEEPING_OPEN_KEY).then((stored) => {
+  ui.sleepingOpen = stored === true
+  draw()
+}).catch(() => null)
 document.addEventListener('visibilitychange', () => readLinear())
 // Analytics (Usage on top, Speed & traffic at the bottom): the worker samples every 30 s and posts each sample; the panel asks once on open and
 // when it shows again. The fold and the 1 h / 24 h range come back from storage.
@@ -331,7 +336,7 @@ document.addEventListener('click', (event) => {
     void orca.shell?.openExternal(url)
     return
   }
-  const el = (event.target           ).closest             ('[data-open],[data-resume],[data-restore],[data-reattach-lost],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-auto-act],[data-auto-last]')
+  const el = (event.target           ).closest             ('[data-open],[data-resume],[data-restore],[data-reattach-lost],[data-restore-all],[data-status],[data-handover],[data-sessions],[data-history],[data-brief],[data-fold],[data-act],[data-yes],[data-no],[data-coordinator],[data-new-coordinator],[data-hosts],[data-cockpit],[data-auto],[data-auto-fold],[data-sleeping-fold],[data-auto-act],[data-auto-last]')
   // An aria-disabled row (an Asleep one with no saved conversation id) keeps its tooltip and menu, and does nothing on click.
   // An automation's Open last run without a known place is aria-disabled too, but its click says why (below).
   // An umbrella row's chevron sits inside the row, so the row's aria-disabled (asleep, nothing to resume) does not hold it back.
@@ -339,6 +344,12 @@ document.addEventListener('click', (event) => {
   const d = el.dataset
   // Automations: a row opens its card, the fold lines open and close, the card's buttons act, Open (last) run opens its workspace.
   if (d.auto) { ui.automationOpen = ui.automationOpen === d.auto ? null : d.auto; draw(); return }
+  if ('sleepingFold' in d) {
+    ui.sleepingOpen = !ui.sleepingOpen
+    void orca.storage.set(SLEEPING_OPEN_KEY, ui.sleepingOpen).catch(() => null)
+    draw()
+    return
+  }
   if (d.autoFold) { toggle(ui.unfolded, d.autoFold); draw(); return }
   if (d.autoAct && d.key) { void automationAction(d.key, d.autoAct                        ); return }
   if (d.autoLast) {
@@ -514,7 +525,7 @@ function sendFolds()       {
 sendFolds()
 
 function openNth(n        )       {
-  const t = snap ? chatTargets(snap, ui.folded)[n - 1] : undefined
+  const t = snap ? chatTargets(snap, ui.folded, ui.sleepingOpen)[n - 1] : undefined
   if (!t) return
   if ('coordinator' in t) void wake(t.coordinator)
   else void orca.plugin.request('sidebar.open', t.remote ? { workspaceId: t.workspaceId, remote: t.remote } : t.terminal ? { workspaceId: t.workspaceId, terminal: t.terminal } : { workspaceId: t.workspaceId })

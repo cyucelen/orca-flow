@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { automationArgv, actionLine, createAutomationsPoller, unavailableLine, viewsOf, type AutomationOwner } from './automations.ts'
 import type { HostTarget } from './hosts.ts'
 import type { AutomationView, Coordinator, Snapshot } from './protocol.ts'
-import { automationLine, automationOrder, automationSummary, clockWords, emptyUi, oldCopies, render, type UiState } from './view.ts'
+import { automationLine, automationOrder, automationSummary, clockWords, emptyUi as closedUi, oldCopies, render, type UiState } from './view.ts'
+/** These tests read sleeping coordinators' rows, so their UI keeps the "Sleeping coordinators" line open. */
+const emptyUi = () => ({ ...closedUi(), sleepingOpen: true })
 import { failedRun, recentRuns, missedRunInWords, displayName } from '../skills/orca-flow/scripts/automations.mjs'
 
 // Times in this machine's zone, so the clock words read the same wherever the tests run.

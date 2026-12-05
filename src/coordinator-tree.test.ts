@@ -6,7 +6,9 @@ import { assert, test } from 'orca/testing'
 import { memberAgent, wakePlan } from './coordinator-sessions.ts'
 import { assignCoordinators } from './coordinators.ts'
 import { foldCoordinatorFolders, fromPs } from './worker.ts'
-import { emptyUi, render } from './view.ts'
+import { emptyUi as closedUi, render } from './view.ts'
+/** These tests read sleeping coordinators' rows, so their UI keeps the "Sleeping coordinators" line open. */
+const emptyUi = () => ({ ...closedUi(), sleepingOpen: true })
 import type { Coordinator, CoordinatorSessions } from './protocol.ts'
 
 const DIR = '/fixture/coordinators/orca-flow'

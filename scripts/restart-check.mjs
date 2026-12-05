@@ -106,7 +106,7 @@ if (process.argv[2] === '--steps') {
   const wait = () => new Promise((r) => setTimeout(r, 150))
   const view = (snap) => {
     const lost = (snap.lostLeads ?? []).map((l) => ({ id: l.dispatchId, coordinator: l.coordinator, checking: Boolean(l.checking), resumable: l.resumable ?? null, restorable: Boolean(l.sender) && !l.checking, branch: l.branch ?? null, taskId: l.taskId }))
-    const html = render(snap, emptyUi()).main
+    const html = render(snap, { ...emptyUi(), sleepingOpen: true }).main
     const card = snap.rows.find((r) => r.id === 'identity:wt-checkout')?.card ?? null
     return { source: snap.source, ready: snap.ready ?? null, lost, html, card }
   }
