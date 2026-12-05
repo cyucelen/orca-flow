@@ -400,7 +400,7 @@ export type LostLead = {
  * its agent; `reason` says why it is not relinked yet, `label` and `detail` say it in words.
  */
 export type Unlinked = {
-  reason: 'busy' | 'relinking' | 'asleep' | 'fenced' | 'moved_on' | 'elsewhere' | 'failed' | 'not_running'
+  reason: 'busy' | 'relinking' | 'asleep' | 'fenced' | 'moved_on' | 'elsewhere' | 'failed' | 'unconfirmed' | 'not_running'
   label: string
   detail: string
   /** The dead dispatch it last ran under. */
@@ -417,9 +417,10 @@ export type RestoreOutcome = {
    * Why not: `asleep` (its coordinator has no live session: open it first), `unbound` (its coordinator
    * no longer holds the lead's run), `workspace` (its workspace was removed), `fresh` (Orca could not
    * reopen its conversation and started a fresh lead with the restart note), `capacity` (no room),
-   * `failed` (anything else). `error` says it in words.
+   * `unconfirmed` (Orca took the mail but no new link could be confirmed: it may have reached the lead,
+   * so it is not sent again on its own), `failed` (anything else). `error` says it in words.
    */
-  code?: 'asleep' | 'unbound' | 'workspace' | 'fresh' | 'capacity' | 'failed' | 'elsewhere'
+  code?: 'asleep' | 'unbound' | 'workspace' | 'fresh' | 'capacity' | 'failed' | 'elsewhere' | 'unconfirmed'
   error?: string
   /** The coordinator to open for `asleep` and `unbound`. */
   coordinator?: string

@@ -91,7 +91,16 @@ export type LeadRecord = {
   conversation?: Conversation
   /** Every dispatch this conversation ran under, oldest first (this entry's included). */
   links?: string[]
+  /**
+   * A relink mailed to this dispatch whose result Orca left unclear (relinkLead `unconfirmed`): the
+   * sidebar does not mail it again on its own while the lead runs in that pane (null: any pane). Kept
+   * here so a restart does not resend it; it goes when the conversation continues under a new dispatch
+   * (linkLedger), when the lead is seen linked (rememberLeads, clearUnconfirmed), or after a confirmed relink.
+   */
+  relinkUnconfirmed?: RelinkUnconfirmed
 }
+/** See LeadRecord.relinkUnconfirmed: when (ISO time), in which pane, and what Orca answered. */
+export type RelinkUnconfirmed = { at: string; paneKey: string | null; error: string }
 /** Keyed by dispatch id. */
 export type LeadLedger = Record<string, LeadRecord>
 
@@ -152,10 +161,12 @@ export function linkLedger(ledger: LeadLedger, from: string, to: Partial<LeadRec
   // `to` already continues `from`'s chain the other way round: linking would make a loop.
   if (!old || from === to.dispatchId || currentDispatch(to.dispatchId, ledger) === from) return ledger
   const links = uniq([...(old.links ?? [from]), ...(ledger[to.dispatchId]?.links ?? []), to.dispatchId])
-  const next: LeadLedger = { ...ledger, [from]: { ...old, seen: today, restoredAs: to.dispatchId, links } }
+  // A new dispatch: an unclear relink of the old one no longer holds anything back.
+  const { relinkUnconfirmed: _u, ...kept } = old
+  const next: LeadLedger = { ...ledger, [from]: { ...kept, seen: today, restoredAs: to.dispatchId, links } }
   if (Object.keys(to).length > 1 || ledger[to.dispatchId]) {
-    // The continuation is a lead brought back: it never inherits the old entry's dismissal.
-    const { restoredAs: _r, dismissedAt: _d, ...base } = { ...old, ...ledger[to.dispatchId], ...to }
+    // The continuation is a lead brought back: it never inherits the old entry's dismissal or an unclear relink.
+    const { restoredAs: _r, dismissedAt: _d, relinkUnconfirmed: _x, ...base } = { ...old, ...ledger[to.dispatchId], ...to }
     next[to.dispatchId] = { ...base, seen: today, links }
   }
   for (const id of links) if (next[id] && JSON.stringify(next[id].links) !== JSON.stringify(links)) next[id] = { ...next[id], links }
@@ -169,7 +180,8 @@ export function linkLedger(ledger: LeadLedger, from: string, to: Partial<LeadRec
  * continues its previous one (linkLedger). Entries for leads not seen for FORGET_AFTER_DAYS go, and
  * so does an entry recorded for a worker's helper before leads were told apart by their parent task.
  * Dismissing or restoring a lead stamps `seen` with that day, so its entry outlives LOST_WINDOW_DAYS
- * and a pruned entry cannot bring a dismissed lead back.
+ * and a pruned entry cannot bring a dismissed lead back. A lead seen here is linked (its pane has its
+ * dispatch), so an unclear relink mark on its entry (relinkUnconfirmed) is not carried over.
  */
 export function rememberLeads(rows: WorkspaceRow[], lineage: Pick<Lineage, 'attemptOf' | 'paneOf' | 'runs'>, ledger: LeadLedger, today = new Date().toISOString().slice(0, 10), conversationOf: (a: WorkspaceRow['agents'][number]) => Conversation | null = () => null): LeadLedger | null {
   const cutoff = new Date(Date.parse(today) - FORGET_AFTER_DAYS * 86_400_000).toISOString().slice(0, 10)
@@ -248,7 +260,7 @@ export type ListedWorker = {
 }
 /** The fields of a `worker-show --full` result this reads. */
 export type ShownWorker = {
-  dispatch?: { id?: string; runId?: string; taskId?: string; followUpOf?: string | null; assigneePaneKey?: string | null; assigneeHandle?: string | null; lastFailure?: string | null; status?: string; creatorDispatchId?: string | null } | null
+  dispatch?: { id?: string; runId?: string; taskId?: string; followUpOf?: string | null; assigneePaneKey?: string | null; assignee_pane_key?: string | null; assigneeHandle?: string | null; lastFailure?: string | null; status?: string; creatorDispatchId?: string | null } | null
   worker?: { state?: string; stage?: string; lastError?: string | null; updatedAt?: string; worktreeId?: string; agentTerminalHandle?: string | null; startOptions?: { agent?: string | null } | null } | null
 }
 
@@ -690,6 +702,8 @@ export function ownRestored(owners: Owners, coordinator: string, keys: (string |
 // dispatch: there `orca orchestration ask` fails with `dispatch_inactive`. Mail from the run's
 // coordinator to the dead dispatch binds a new one to the terminal the conversation runs in
 // (`follow_up`), with the new preamble typed into it. The sidebar does that once the lead is idle.
+// A dispatch still bound to the lead's pane is a link even when its terminal handle is gone (linkState),
+// and a mail whose receipt names no new dispatch is never sent again on its own (`unconfirmed`).
 
 /** A live agent the sidebar may match to a lead: its pane and terminal, what names its conversation, and whether its turn is over. */
 export type LiveProbe = { paneKey: string; terminal: string | null; orcaSession: string | null; agentType: string | null; conversation: Conversation | null; state: string; coordinator: string; title: string }
@@ -730,12 +744,14 @@ export function unlinkedCandidates(agents: LiveProbe[], ledger: LeadLedger, atte
 
 /** What `worker-show --full` says about a dispatch, as Relink reads it. */
 export type DispatchFact = { state: string | null; stage: string | null; status: string | null; assignee: string | null; taskId: string | null; runId: string | null; lastError: string | null; followUpOf?: string | null; creator?: string | null
+  /** The pane it is bound to (`assigneePaneKey`, `tabId:leafId` as the agents' paneKey): it outlives its terminal handle when Orca reopens that pane. */
+  pane?: string | null
   /** The latest dispatch of its task (`dispatch-show --task`): another id means the task moved on. */
   latestOfTask?: string | null }
 
 export const factOf = (s: ShownWorker | null | undefined): DispatchFact | null => s?.dispatch || s?.worker ? {
   state: s.worker?.state ?? null, stage: s.worker?.stage ?? null, status: s.dispatch?.status ?? null,
-  assignee: s.dispatch?.assigneeHandle ?? s.worker?.agentTerminalHandle ?? null, taskId: s.dispatch?.taskId ?? null, runId: s.dispatch?.runId ?? null,
+  assignee: s.dispatch?.assigneeHandle ?? s.worker?.agentTerminalHandle ?? null, pane: s.dispatch?.assigneePaneKey ?? s.dispatch?.assignee_pane_key ?? null, taskId: s.dispatch?.taskId ?? null, runId: s.dispatch?.runId ?? null,
   lastError: s.worker?.lastError ?? s.dispatch?.lastFailure ?? null, followUpOf: s.dispatch?.followUpOf ?? null, creator: s.dispatch?.creatorDispatchId ?? null
 } : null
 
@@ -744,15 +760,18 @@ const ENDED = new Set(['stopped', 'failed', 'abandoned', 'cancelled', 'canceled'
 const EXITED = new Set(['process_exited', 'process_stopped', 'terminal_missing'])
 
 /**
- * Pure: what a dispatch is to the conversation running in `terminal`: `linked` (bound to it),
- * `dead` (ended, its process exited, or bound to a terminal that is gone), `elsewhere` (live in
- * another terminal: the same conversation runs twice), or null (not read yet).
+ * Pure: what a dispatch is to the conversation running in `terminal` (in `pane`): `linked` (bound to
+ * that terminal, or, when the terminal it names is gone, to that pane: Orca reopened the pane under a
+ * new handle and still delivers the dispatch's mail there), `dead` (ended, its process exited, or bound
+ * to a terminal that is gone in another pane), `elsewhere` (live in another terminal: the same
+ * conversation runs twice), or null (not read yet).
  */
-export function linkState(fact: DispatchFact | null | undefined, terminal: string, live: { has: (handle: string) => boolean }): 'linked' | 'dead' | 'elsewhere' | null {
+export function linkState(fact: DispatchFact | null | undefined, terminal: string, live: { has: (handle: string) => boolean }, pane: string | null = null): 'linked' | 'dead' | 'elsewhere' | null {
   if (!fact) return null
   if (ENDED.has(fact.state ?? '') || fact.status === 'failed' || EXITED.has(fact.stage ?? '')) return 'dead'
   if (fact.assignee === terminal) return 'linked'
-  return fact.assignee && live.has(fact.assignee) ? 'elsewhere' : 'dead'
+  if (fact.assignee && live.has(fact.assignee)) return 'elsewhere'
+  return pane && fact.pane === pane ? 'linked' : 'dead'
 }
 
 /** The fields of a `task-list` row Relink reads (the concise listing says `dispatchId`, the full one `dispatch_id`). */
@@ -783,8 +802,12 @@ export function movedOn(task: TaskFact | null | undefined, dispatchId: string, d
 /** Why an unlinked lead is not relinked now. */
 export type UnlinkedReason = Unlinked['reason']
 
-/** One conversation's relink attempts: one in flight at most; after a failure, a wait that grows. */
-export type RelinkMemory = { inFlight?: boolean; failures: number; at: number; sender: string | null; code: string; error: string }
+/**
+ * One conversation's relink attempts: one in flight at most; after a failure, a wait that grows. Code
+ * `unconfirmed` (Orca took the mail but no link could be confirmed) never waits it out: it holds for
+ * the dispatch and pane it names (`dispatchId`, `paneKey`), as the ledger's relinkUnconfirmed does.
+ */
+export type RelinkMemory = { inFlight?: boolean; failures: number; at: number; sender: string | null; code: string; error: string; dispatchId?: string; paneKey?: string | null }
 
 /** The wait after `n` failed relinks in a row: 1, 5, 25 minutes, then 2 hours. */
 export const relinkBackoffMs = (n: number) => Math.min(2 * 3_600_000, 60_000 * 5 ** Math.max(0, n - 1))
@@ -793,14 +816,16 @@ export const relinkBackoffMs = (n: number) => Math.min(2 * 3_600_000, 60_000 * 5
  * Pure: relink now, or why not. Never one that runs nowhere (Resume and Restore reopen those), one
  * whose task moved on (its coordinator decides), one live in another terminal, or one whose
  * coordinator has no live session. One attempt at a time; after a failure the same sender waits
- * (relinkBackoffMs), a new sender may try at once. Only when the lead is idle: done, not mid-turn,
- * no question or permission prompt open.
+ * (relinkBackoffMs), a new sender may try at once. After an unclear result (`unconfirmed`: the mail
+ * may have reached the lead) never again on its own, whatever the time or sender. Only when the lead
+ * is idle: done, not mid-turn, no question or permission prompt open.
  */
 export function relinkDecision(input: { running: boolean; idle: boolean; link: 'dead' | 'elsewhere'; movedOn: MovedOn | null; sender: string | null; memory?: RelinkMemory | null }, now = Date.now()): { relink: true } | { relink: false; reason: UnlinkedReason } {
   const m = input.memory
   if (!input.running) return { relink: false, reason: 'not_running' }
   if (input.movedOn) return { relink: false, reason: 'moved_on' }
   if (input.link === 'elsewhere') return { relink: false, reason: 'elsewhere' }
+  if (m?.code === 'unconfirmed' && !m.inFlight) return { relink: false, reason: 'unconfirmed' }
   if (!input.sender) return { relink: false, reason: 'asleep' }
   if (m?.inFlight) return { relink: false, reason: 'relinking' }
   if (m && m.failures > 0 && m.sender === input.sender && now - m.at < relinkBackoffMs(m.failures)) return { relink: false, reason: m.code === 'consumer_fenced' ? 'fenced' : 'failed' }
@@ -819,6 +844,7 @@ export function unlinkedWords(reason: UnlinkedReason, ctx: { coordinator: string
     case 'moved_on': return { label: `Unlinked · ${ctx.movedOn?.short ?? 'task moved on'}`, detail: `${lost} It is not relinked on its own: ${ctx.movedOn?.detail ?? 'its task moved on'}. Reattach continues it as a new task in ${ctx.coordinator}'s run (the earlier task stays as it is); or leave it to ${ctx.coordinator}.` }
     case 'elsewhere': return { label: 'Unlinked · runs twice', detail: `${lost} Its link is held by another terminal running the same conversation: close one of the two.` }
     case 'failed': return { label: 'Unlinked · relink failed', detail: `${lost} The last relink failed: ${ctx.error || 'Orca refused it'}. The sidebar tries again later.` }
+    case 'unconfirmed': return { label: 'Unlinked · check its chat', detail: `${lost} The sidebar sent it "${RELINK_SUBJECT}", but Orca did not confirm a new link${ctx.error ? ` (${ctx.error.replace(/\.$/, '')})` : ''}. The message may still have reached it: check its chat for it and whether it took the new IDs. The sidebar does not send it again on its own, and no sidebar action resends it; until ${ctx.coordinator} mails it under a new dispatch, or it is resumed in another terminal pane, it can reach ${ctx.coordinator} only with a status note to its run.` }
     case 'not_running': return { label: 'Unlinked', detail: `${lost} It is not running: Resume or Restore reopens it with its link.` }
   }
 }
@@ -838,8 +864,32 @@ export const REOPEN_BODY = [
   'As a lead, end your turns without reporting: send no worker_done until the user says the work is done.'
 ].join(' ')
 
-/** The dead dispatch a relink mails, and the terminal its conversation runs in (null: it runs nowhere, so Orca reopens it). */
-export type RelinkTarget = { dispatchId: string; runId: string; taskId: string; coordinator: string; agentType: string | null; terminal: string | null }
+/** The dead dispatch a relink mails, and the terminal (and its pane) its conversation runs in (null: it runs nowhere, so Orca reopens it). */
+export type RelinkTarget = { dispatchId: string; runId: string; taskId: string; coordinator: string; agentType: string | null; terminal: string | null; pane?: string | null }
+
+/** Worker states of a dispatch that settled: it links nothing any more. */
+const SETTLED_WORKER = new Set(['succeeded', 'completed'])
+
+/**
+ * After a relink whose receipt names no new dispatch: whether the lead in `lead.terminal` is linked
+ * anyway. Its old dispatch read again (linkState: bound to that terminal or pane), else a live
+ * dispatch on that terminal in its run (`worker-list`), shown to tell a follow-up of the old dispatch
+ * (`restored`: the relink took) from another dispatch that links it. Null: nothing confirms a link.
+ */
+async function verifyRelink(run: Run, lead: RelinkTarget): Promise<{ restored?: { dispatchId: string; taskId: string; terminal: string; delivery: string } } | null> {
+  if (!lead.terminal) return null
+  const fact = factOf(await run(['orchestration', 'worker-show', '--dispatch', lead.dispatchId, '--full']).catch(() => null))
+  if (linkState(fact, lead.terminal, { has: () => false }, lead.pane ?? null) === 'linked') return {}
+  const listed = await run(['orchestration', 'worker-list', '--run', lead.runId, '--full']).catch(() => null)
+  const bound = ((listed?.workers ?? []) as any[]).filter((w) => (w?.terminal ?? w?.agentTerminalHandle) === lead.terminal && typeof w.dispatchId === 'string' && w.dispatchId !== lead.dispatchId
+    && !ENDED.has(w.workerState ?? w.state ?? '') && !SETTLED_WORKER.has(w.workerState ?? w.state ?? ''))
+  for (const w of bound.slice(0, 3)) {
+    const shown = await run(['orchestration', 'worker-show', '--dispatch', w.dispatchId, '--full']).catch(() => null) as ShownWorker | null
+    // Bound to the terminal the lead runs in: what a `follow_up` delivery is.
+    if (shown?.dispatch?.followUpOf === lead.dispatchId) return { restored: { dispatchId: w.dispatchId, taskId: String(shown.dispatch.taskId ?? w.taskId ?? ''), terminal: lead.terminal, delivery: 'follow_up' } }
+  }
+  return bound.length ? {} : null
+}
 
 /**
  * Relinks a lead by mailing its dead dispatch from `from` (a live terminal of its run's
@@ -847,6 +897,8 @@ export type RelinkTarget = { dispatchId: string; runId: string; taskId: string; 
  * that same terminal is a relink; a reopen or another terminal means Orca started a second copy,
  * reported as `elsewhere` with what Orca started. Without, it runs nowhere and Orca reopens it.
  * Then keeps the new dispatch open (a lead) and marks the old task continued; those two are best effort.
+ * A receipt that names no new dispatch is checked (verifyRelink): linked anyway is success; else
+ * `unconfirmed`, never `failed`, since the mail may have reached the lead: nothing resends it on its own.
  */
 export async function relinkLead(run: Run, lead: RelinkTarget, from: string, coordinatorName = lead.coordinator, opts: { reattach?: MovedOn } = {}): Promise<RestoreOutcome> {
   const [subject, base] = lead.terminal ? [RELINK_SUBJECT, RELINK_BODY] : [REOPEN_SUBJECT, REOPEN_BODY]
@@ -857,10 +909,17 @@ export async function relinkLead(run: Run, lead: RelinkTarget, from: string, coo
   } catch (e) {
     return { dispatchId: lead.dispatchId, ok: false, ...sendError(e as Error, lead, coordinatorName) }
   }
-  const restored = typeof receipt?.dispatchId === 'string' && typeof receipt.terminal === 'string'
+  let restored = typeof receipt?.dispatchId === 'string' && typeof receipt.terminal === 'string'
     ? { dispatchId: receipt.dispatchId as string, taskId: String(receipt.taskId ?? ''), terminal: receipt.terminal as string, delivery: String(receipt.delivery ?? '') }
     : undefined
-  if (!restored) return { dispatchId: lead.dispatchId, ok: false, code: 'failed', error: `Orca did not bind a new dispatch (delivery: ${receipt?.delivery ?? 'unknown'}).` }
+  if (!restored) {
+    // Orca took the mail but its receipt names no new dispatch: the mail may still have reached the
+    // lead, so this is never a plain failure. Read again whether it is linked now.
+    const verified = await verifyRelink(run, lead)
+    if (verified && !verified.restored) return { dispatchId: lead.dispatchId, ok: true }
+    if (!verified?.restored) return { dispatchId: lead.dispatchId, ok: false, code: 'unconfirmed', error: `Orca took the message (delivery: ${receipt?.delivery ?? 'unknown'}) but no new dispatch is bound to ${lead.terminal ? 'the terminal it runs in' : 'it'}.` }
+    restored = verified.restored
+  }
   const warnings: string[] = []
   try { await run(['orchestration', 'worker-keep-open', '--dispatch', restored.dispatchId]) } catch (e) { warnings.push(`It was not kept open: ${(e as Error).message}`) }
   // A reattached lead's old task was retried or settled by someone else: it stays as it is.
@@ -900,7 +959,7 @@ export function classifyUnlinked(candidates: UnlinkedCandidate[], ctx: { facts: 
     const fact = ctx.facts.get(c.entry.dispatchId)
     const tasks = ctx.tasks.get(fact?.runId ?? c.entry.runId)
     if (!fact || !tasks || !c.agent.terminal) continue
-    const link = linkState(fact, c.agent.terminal, ctx.live)
+    const link = linkState(fact, c.agent.terminal, ctx.live, c.agent.paneKey)
     if (link !== 'dead' && link !== 'elsewhere') continue
     const taskId = fact.taskId ?? c.entry.taskId
     const moved = movedOn(tasks.find((t) => t.id === taskId), c.entry.dispatchId, fact)
@@ -908,7 +967,7 @@ export function classifyUnlinked(candidates: UnlinkedCandidate[], ctx: { facts: 
     const found = senderFor({ dispatchId: c.entry.dispatchId, runId: c.entry.runId, coordinator: c.entry.coordinator }, { runHandle, live: ctx.live, ledger: ctx.ledger, coordinators: ctx.coordinators })
     // The lead never mails itself.
     const sender = found === c.agent.terminal ? null : found
-    const memory = ctx.memory.get(c.key)
+    const memory = memoryFor(c, ctx.memory.get(c.key))
     const decision = relinkDecision({ running: true, idle: c.agent.state === 'done', link, movedOn: moved, sender, memory }, ctx.now)
     const reason: UnlinkedReason = decision.relink ? 'relinking' : decision.reason
     const name = ctx.nameOf(c.entry.coordinator)
@@ -917,6 +976,42 @@ export function classifyUnlinked(candidates: UnlinkedCandidate[], ctx: { facts: 
     out.push({ ...c, fact, link, movedOn: moved, sender, decision, unlinked: { reason, ...words, dispatchId: c.entry.dispatchId, ...(reattach ? { reattach: reattach.ok ? { ok: true } : { why: reattach.why } } : {}) } })
   }
   return out
+}
+
+/** Whether an unclear relink of `dispatchId` holds back the lead running in `paneKey` (RelinkMemory, LeadRecord.relinkUnconfirmed). */
+const holds = (m: { paneKey?: string | null }, paneKey: string) => !m.paneKey || m.paneKey === paneKey
+
+/**
+ * Pure: the relink memory that applies to this candidate: the conversation's own, except an unclear
+ * relink of another dispatch or pane; and the ledger's unclear-relink mark (which outlives a restart)
+ * when nothing is in flight.
+ */
+function memoryFor(c: UnlinkedCandidate, own: RelinkMemory | undefined): RelinkMemory | undefined {
+  const m = own?.code === 'unconfirmed' && (own.dispatchId !== c.entry.dispatchId || !holds(own, c.agent.paneKey)) ? undefined : own
+  const mark = c.entry.relinkUnconfirmed
+  if (m?.inFlight || m?.code === 'unconfirmed' || !mark || !holds(mark, c.agent.paneKey)) return m
+  return { failures: Math.max(1, m?.failures ?? 0), at: Date.parse(mark.at) || 0, sender: m?.sender ?? null, code: 'unconfirmed', error: mark.error, dispatchId: c.entry.dispatchId, paneKey: mark.paneKey }
+}
+
+/** Pure: the ledger with an unclear relink of `dispatchId` marked (relinkUnconfirmed), or the same ledger when it has no such entry. */
+export function markUnconfirmed(ledger: LeadLedger, dispatchId: string, mark: RelinkUnconfirmed): LeadLedger {
+  return ledger[dispatchId] ? { ...ledger, [dispatchId]: { ...ledger[dispatchId], relinkUnconfirmed: mark } } : ledger
+}
+
+/** Pure: the ledger with these dispatches' unclear-relink marks gone, or null when none had one. */
+export function clearUnconfirmed(ledger: LeadLedger, dispatchIds: Iterable<string>): LeadLedger | null {
+  let next: LeadLedger | null = null
+  for (const id of dispatchIds) {
+    if (!ledger[id]?.relinkUnconfirmed) continue
+    const { relinkUnconfirmed: _u, ...rest } = ledger[id]
+    next = { ...(next ?? ledger), [id]: rest }
+  }
+  return next
+}
+
+/** Pure: the candidates' dispatches that link them after all (linkState `linked`, as by their pane): no row mark, no relink. */
+export function linkedCandidates(candidates: UnlinkedCandidate[], facts: Map<string, DispatchFact | null>, live: { has: (handle: string) => boolean }): string[] {
+  return candidates.filter((c) => c.agent.terminal && linkState(facts.get(c.entry.dispatchId), c.agent.terminal, live, c.agent.paneKey) === 'linked').map((c) => c.entry.dispatchId)
 }
 
 // ---------- reattach: the user brings back a lead whose task moved on ----------

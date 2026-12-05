@@ -39,7 +39,7 @@ import { completeSelection, continueHandover, handoverPrompt, handoverStatus, re
 import { splitRoots, projectSplit, readSplitEvidence, type SplitEvidence } from './split-coordinators.ts'
 import { readHandoverProviders } from './handover-providers.ts'
 import { keepLeadsOpen, newKeepState } from './keep-leads-open.ts'
-import { classifyUnlinked, currentDispatch, factOf, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
+import { classifyUnlinked, clearUnconfirmed, currentDispatch, factOf, linkedCandidates, markUnconfirmed, reattachNote, reattachPlan, sendReattachNote, findLostLeads, ledgerEntryOf, linkLedger, linkState, LOST_WINDOW_DAYS, lostScanSettled, leadsOfWorktree, markDismissed, markRestored, movedOn, ownRestored, placeAll, provisionalLeads, readLeads, readRecoveredLeads, readShown, relinkLead, rememberLeads, restoreFits, restoreLead, resumeRoute, runsNow, senderFor, SHOWN_FILE, unlinkedCandidates, writeLeads, writeShown, type Conversation, type DispatchFact, type FoundLead, type LeadLedger, type LiveAgent, type LiveProbe, type LostLeadRow, type RelinkMemory, type ShownLeads, type TaskFact, type UnlinkedCandidate, type UnlinkedLead } from './lost-leads.ts'
 import { linkPanes, liveLeadsOf, readUmbrellas, refreshUmbrellas, UMBRELLAS_FILE, unlinkPane, updateUmbrellas, withUmbrellas, type Umbrellas } from './umbrella.ts'
 import { coordinatorProviders, firstProvider, readInstalledProviders } from './coordinator-providers.ts'
 import { checkForUpdates, readReleases, startUpdate, updateItem, updater, type InstalledPlugin, type UpdateCheck, type UpdateState } from './update.ts'
@@ -1358,6 +1358,15 @@ export function withUnlinked(rows: WorkspaceRow[], unlinked: UnlinkedLead[]): Wo
   }) } : r)
 }
 
+/** Writes the ledger as `change` leaves it (null or the same ledger: nothing changed, nothing written). */
+function saveLeads(orca: OrcaWorkerApi, change: (ledger: LeadLedger) => LeadLedger | null): void {
+  try {
+    const ledger = readLeads()
+    const next = change(ledger)
+    if (next && next !== ledger) writeLeads(next)
+  } catch (e) { orca.log(`saving leads failed: ${(e as Error).message}`) }
+}
+
 /** Records a relink: the old dispatch continues as the new one, with the conversation's history; the lead's pane is its coordinator's. */
 function recordRelink(orca: OrcaWorkerApi, u: UnlinkedLead, restored: { dispatchId: string; taskId: string; terminal: string; delivery: string }): void {
   try {
@@ -1374,7 +1383,9 @@ function recordRelink(orca: OrcaWorkerApi, u: UnlinkedLead, restored: { dispatch
 /**
  * Relinks one unlinked lead in the background, one attempt per conversation at a time (`relinks`):
  * mails its dead dispatch from its coordinator (relinkLead), records the result in the ledger, and on
- * failure remembers why, so relinkDecision waits before the same sender tries again.
+ * failure remembers why, so relinkDecision waits before the same sender tries again. An unclear result
+ * (`unconfirmed`) is remembered here and in the ledger (relinkUnconfirmed, so a restart does not resend
+ * it): relinkDecision then never mails that dispatch again on its own while the lead runs in that pane.
  */
 function startRelink(orca: OrcaWorkerApi, u: UnlinkedLead, onLoaded: () => void): void {
   const prev = relinks.get(u.key)
@@ -1382,12 +1393,18 @@ function startRelink(orca: OrcaWorkerApi, u: UnlinkedLead, onLoaded: () => void)
   relinks.set(u.key, { failures: prev?.failures ?? 0, at: prev?.at ?? 0, sender: prev?.sender ?? null, code: prev?.code ?? '', error: prev?.error ?? '', inFlight: true })
   const fail = (code: string, error: string) => relinks.set(u.key, { failures: (prev?.failures ?? 0) + 1, at: Date.now(), sender: u.sender, code, error })
   orca.log(`relinking lead ${u.entry.dispatchId} (${u.agent.title}) in ${u.agent.terminal} from ${u.sender}`)
-  relinkLead(orcaRunner(ORCA_BIN), { dispatchId: u.entry.dispatchId, runId: u.fact.runId ?? u.entry.runId, taskId: u.fact.taskId ?? u.entry.taskId, coordinator: u.entry.coordinator, agentType: u.entry.agentType, terminal: u.agent.terminal }, u.sender)
+  relinkLead(orcaRunner(ORCA_BIN), { dispatchId: u.entry.dispatchId, runId: u.fact.runId ?? u.entry.runId, taskId: u.fact.taskId ?? u.entry.taskId, coordinator: u.entry.coordinator, agentType: u.entry.agentType, terminal: u.agent.terminal, pane: u.agent.paneKey }, u.sender)
     .then((o) => {
       if (o.restored) recordRelink(orca, u, o.restored)
-      orca.log(o.ok ? `relinked lead ${u.entry.dispatchId} as ${o.restored?.dispatchId}${o.warnings?.length ? ` (${o.warnings.join(' ')})` : ''}` : `relinking lead ${u.entry.dispatchId} failed: ${o.error}`)
-      if (o.ok) relinks.delete(u.key)
-      else fail(o.code === 'unbound' ? 'consumer_fenced' : o.code ?? 'failed', o.error ?? 'Orca refused it')
+      orca.log(o.ok ? (o.restored ? `relinked lead ${u.entry.dispatchId} as ${o.restored.dispatchId}${o.warnings?.length ? ` (${o.warnings.join(' ')})` : ''}` : `lead ${u.entry.dispatchId} is linked after all (checked after an unclear receipt)`) : `relinking lead ${u.entry.dispatchId} ${o.code === 'unconfirmed' ? 'is unconfirmed, not sent again on its own' : 'failed'}: ${o.error}`)
+      if (o.ok) {
+        relinks.delete(u.key)
+        if (!o.restored) saveLeads(orca, (l) => clearUnconfirmed(l, [u.entry.dispatchId]))
+      } else if (o.code === 'unconfirmed') {
+        const error = o.error ?? 'Orca did not confirm a new link'
+        relinks.set(u.key, { failures: (prev?.failures ?? 0) + 1, at: Date.now(), sender: u.sender, code: 'unconfirmed', error, dispatchId: u.entry.dispatchId, paneKey: u.agent.paneKey })
+        saveLeads(orca, (l) => markUnconfirmed(l, u.entry.dispatchId, { at: new Date().toISOString(), paneKey: u.agent.paneKey, error }))
+      } else fail(o.code === 'unbound' ? 'consumer_fenced' : o.code ?? 'failed', o.error ?? 'Orca refused it')
     })
     .catch((e: Error) => fail('failed', e.message))
     .finally(() => { lineageAt = 0; linkFacts.delete(u.entry.dispatchId); onLoaded() })
@@ -1518,10 +1535,14 @@ export async function snapshot(
     // A lead running again in a terminal with no dispatch: marked on its row, and relinked once it is idle.
     const candidates = lineageAt > 0 ? unlinkedCandidates(liveProbes(modeled, lineage.attemptOf, conversationOf), ledgerNow, lineage.attemptOf) : []
     refreshLinkFacts(orca, onLineage, candidates)
+    const facts = new Map([...linkFacts].map(([id, f]) => [id, f.fact]))
     const unlinked = classifyUnlinked(candidates, {
-      facts: new Map([...linkFacts].map(([id, f]) => [id, f.fact])), tasks: new Map([...runTasks].map(([id, t]) => [id, t.tasks])),
+      facts, tasks: new Map([...runTasks].map(([id, t]) => [id, t.tasks])),
       live: lineage.paneOf, runs: lineage.runs ?? [], ledger: ledgerNow, coordinators: onDisk, memory: relinks, nameOf: (key) => nameOfCoordinator({ coordinators }, key)
     })
+    // Linked after all (its dispatch is bound to its pane under a new terminal handle): an unclear relink mark of it goes.
+    const verified = linkedCandidates(candidates, facts, lineage.paneOf).filter((id) => ledgerNow[id]?.relinkUnconfirmed)
+    if (verified.length) saveLeads(orca, (l) => clearUnconfirmed(l, verified))
     for (const u of unlinked) if (u.decision.relink) startRelink(orca, u, onLineage)
     lastUnlinked = new Map(unlinked.map((u) => [u.agent.paneKey, u]))
     const marked = withUnlinked(modeled, unlinked)
