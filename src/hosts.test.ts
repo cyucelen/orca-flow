@@ -71,7 +71,7 @@ test('paired discovery: environment list names caca, a probe reads it, its rows 
   assert.deepEqual(v.hosts, [{
     id: 'runtime:env-caca', name: 'caca', kind: 'paired', state: 'reachable', stale: false, checkedAt: clock, seenAt: clock, version: '1.4.232',
     reason: null, memory: { totalGB: 128, availableGB: 96, at: 42 }, agents: ['claude', 'codex'], remoteWorkers: true,
-    nextCheckAt: clock + PROBE_EVERY_MS, limits: ['keep-open', 'auto-release', 'direct mail']
+    nextCheckAt: clock + PROBE_EVERY_MS, limits: ['keep-open', 'auto-release', 'direct mail'], worktreeCount: 1
   }])
   assert.equal(v.worktrees.length, 1)
   assert.deepEqual(v.worktrees[0].host, { id: 'runtime:env-caca', name: 'caca', stale: false, seenAt: clock })

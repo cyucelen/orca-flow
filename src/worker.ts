@@ -128,6 +128,12 @@ export type PsWorktree = {
   /** Set on an Orca bot's workspace: the bot's name (`botHome` on its home folder). */
   bot?: string | null
   botHome?: boolean
+  /**
+   * Who created the workspace, on a paired host's rows (`worktree ps --environment`): `{kind:'host'}` on the host
+   * itself, `{kind:'paired-device', deviceId}` by a paired client (this machine when the id is its `pairedDeviceId`
+   * there). Absent on main worktrees and older rows. See ownedRemotePanes.
+   */
+  creatorProvenance?: { kind?: string; deviceId?: string | null } | null
 }
 
 function shortBranch(branch: string | null | undefined): string | null {
@@ -389,6 +395,70 @@ export function hostLinked(remote: RemoteHosts | null, lineage: Lineage): Lineag
   return { ...lineage, dispatcherOf, dispatchOf }
 }
 
+/** Pure: Orca on that host records this machine (`deviceId`: its `pairedDeviceId` there) as the workspace's creator. */
+export const createdHere = (w: Pick<PsWorktree, 'creatorProvenance'>, deviceId: string | null | undefined): boolean =>
+  !!deviceId && w.creatorProvenance?.kind === 'paired-device' && w.creatorProvenance.deviceId === deviceId
+
+/**
+ * Pure: the paired-host agent panes that belong to this machine, the only ones the sidebar shows. Per host,
+ * by host-qualified panes only (a pane without that host's prefix is never shown), an agent is shown when:
+ * 1. the lineage links it to a dispatcher here (`linked`: hostLinked's result, so remoteWorkerPane or the host's own
+ *    record joined by address), or it was so linked before while its pane stayed listed (`verified`); or
+ * 2. its parent pane on that host (`parentPaneKey`, re-keyed by relabelWorktrees) is listed there and shown:
+ *    descendants follow their root, so a hidden chat's helpers stay hidden too; or
+ * 3. it is a root (no parent pane, or one that host does not list) not linked by the lineage, in a worktree whose
+ *    `creatorProvenance` is `paired-device` with this machine's own `pairedDeviceId` on that host (Orca's own rule
+ *    for "not someone else's workspace"). Missing provenance or an unknown device id shows nothing: a host's main
+ *    worktree has no provenance, and that is where its own chats live.
+ * Everything else is the host's own (its pre-existing chats, chats opened there, its own automations) and is hidden.
+ * Never by title, repo, worktree name, path, branch or host name.
+ */
+export function ownedRemotePanes(remote: RemoteHosts | null, linked: Pick<Lineage, 'dispatcherOf'>, verified: ReadonlySet<string> = new Set()): Set<string> {
+  const shown = new Set<string>()
+  for (const { host, worktrees, pairedDeviceId } of remote?.worktrees ?? []) {
+    const prefix = `${host.id}|`
+    const byPane = new Map<string, { a: PsAgent; w: PsWorktree }>()
+    for (const w of worktrees) for (const a of w.agents ?? []) if (a.paneKey?.startsWith(prefix)) byPane.set(a.paneKey, { a, w })
+    const memo = new Map<string, boolean>()
+    const decide = (pane: string, path: Set<string>): boolean => {
+      const known = memo.get(pane)
+      if (known !== undefined) return known
+      if (path.has(pane)) return false // a parent loop with no linked agent in it has no root of ours
+      path.add(pane)
+      const { a, w } = byPane.get(pane)!
+      const parent = a.parentPaneKey && a.parentPaneKey !== pane && byPane.has(a.parentPaneKey) ? a.parentPaneKey : null
+      const ok = linked.dispatcherOf.has(pane) || verified.has(pane) || (parent ? decide(parent, path) : createdHere(w, pairedDeviceId))
+      memo.set(pane, ok)
+      return ok
+    }
+    for (const pane of byPane.keys()) if (decide(pane, new Set())) shown.add(pane)
+  }
+  return shown
+}
+
+/**
+ * Pure: the paired hosts' inventory with only this machine's agents (ownedRemotePanes). A worktree with none of them
+ * left is left out (the host's own, and an idle one with host, another device's or no provenance), except one Orca
+ * records as created by this machine (createdHere), which stays even idle, as Orca's own other-client rule keeps it.
+ * A host with no worktree left is left out of `worktrees`.
+ * Applied before the rows are built, so the tree, Up next, every count and badge see the same agents. The host
+ * list (`hosts`) is untouched: each host stays listed, with its own worktree count (HostView.worktreeCount).
+ */
+export function ownedRemote(remote: RemoteHosts | null, linked: Pick<Lineage, 'dispatcherOf'>, verified: ReadonlySet<string> = new Set()): RemoteHosts | null {
+  if (!remote) return remote
+  const shown = ownedRemotePanes(remote, linked, verified)
+  return {
+    ...remote,
+    worktrees: remote.worktrees.flatMap((h) => {
+      const worktrees = h.worktrees.flatMap((w) => {
+        const agents = (w.agents ?? []).filter((a) => a.paneKey && shown.has(a.paneKey))
+        return agents.length || createdHere(w, h.pairedDeviceId) ? [{ ...w, agents }] : []
+      })
+      return worktrees.length ? [{ ...h, worktrees }] : []
+    })
+  }
+}
+
 /**
  * Pure: the paired hosts' rows, through the same fromPs path as this machine's, each carrying its host
  * (`host`). Nothing local is read for them: no summary or card files, no transcript (`quiet`, `opened`),
@@ -396,9 +466,11 @@ export function hostLinked(remote: RemoteHosts | null, lineage: Lineage): Lineag
  * gave them) plus these with their path and Orca session left out, so a remote agent nests only under a
  * lead or coordinator the lineage names for its re-keyed pane (remoteWorkerPane, or the host's own record of it joined by terminal address, hostLinked), or under its own
  * host's parent pane, and is never joined to a local row, folder or remembered owner. Not focused here
- * (Orca's focus is on this machine), never a bot.
+ * (Orca's focus is on this machine), never a bot. `linked`: the host links, when the caller made them from the full
+ * inventory before ownedRemote left the host's own agents out (so an address another agent there shares stays
+ * ambiguous); by default from `remote` itself.
  */
-export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], coordinators: CoordinatorInfo[], lineage: Lineage, owners: ReturnType<typeof readOwners> = {}, summaries: Store['summaries'] = {}, listed: ListedWorkspace[] = []): WorkspaceRow[] {
+export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], coordinators: CoordinatorInfo[], lineage: Lineage, owners: ReturnType<typeof readOwners> = {}, summaries: Store['summaries'] = {}, listed: ListedWorkspace[] = [], linked: Lineage = hostLinked(remote, lineage)): WorkspaceRow[] {
   const rows = (remote?.worktrees ?? []).flatMap(({ host, worktrees }) => fromPs(worktrees).map((r): WorkspaceRow => {
     const { bot: _bot, ...row } = r
     const openId = remoteOpenId(listed, host.id, r.path)
@@ -410,7 +482,7 @@ export function remoteRowsOf(remote: RemoteHosts | null, local: WorkspaceRow[], 
   }))
   if (!rows.length) return rows
   const hidden = rows.map((r) => ({ ...r, path: null, agents: r.agents.map((a) => ({ ...a, orcaSession: null })) }))
-  const assigned = assignCoordinators([...local, ...hidden], coordinators, hostLinked(remote, lineage), owners).slice(local.length)
+  const assigned = assignCoordinators([...local, ...hidden], coordinators, linked, owners).slice(local.length)
   return rows.map((r, i) => ({ ...r, agents: assigned[i].agents.map((a, j) => ({ ...a, orcaSession: r.agents[j].orcaSession })) }))
 }
 
@@ -476,6 +548,16 @@ export function remoteOpenFailed(rows: WorkspaceRow[], workspaceId: string, e: u
   const name = hostName ?? rows.find((r) => r.id === workspaceId)?.host?.name ?? 'That host'
   const code = (e as { code?: unknown } | null)?.code
   return `Orca could not open it here (${typeof code === 'string' && code ? code : safeReason(e)}). Open it in Orca's sidebar, under ${name}.`
+}
+
+/**
+ * Pure: the panes of one host's fresh rows whose turns may be summarized: the ones the sidebar shows (ownedRemotePanes,
+ * with the lineage as last loaded). A hidden pane's turn is left unrecorded (turnTracker `want`), so it is taken by the
+ * first probe after the pane becomes shown (a lead that lineage links later), never lost, never spent on a host's own chat.
+ */
+export function shownRemoteTurnPanes(host: { id: string; name: string; pairedDeviceId?: string | null }, worktrees: PsWorktree[], lineage: Lineage, verified: ReadonlySet<string> = new Set()): Set<string> {
+  const one: RemoteHosts = { hosts: [], worktrees: [{ host: { id: host.id, name: host.name, stale: false, seenAt: null }, worktrees, pairedDeviceId: host.pairedDeviceId ?? null }] }
+  return ownedRemotePanes(one, hostLinked(one, lineage), verified)
 }
 
 /** A paired host's finished turn as a summary job: no transcript (summarizeRemote reads only the turn). */
@@ -917,6 +999,19 @@ let lineageLoading = false
 let lineageStartedAt = 0
 /** When each paired-host agent pane was first seen (heldRemotePanes); entries of panes that are gone are dropped. */
 const remoteFirstSeen = new Map<string, number>()
+/**
+ * Paired-host panes the lineage once linked to a dispatcher here (ownedRemotePanes rule 1), kept while the host still
+ * lists them: a pass that misses a run (a failed worker-list) does not hide this machine's lead. Not saved: after a
+ * restart a pane shows again once a pass links it.
+ */
+const remoteVerified = new Set<string>()
+/** Records the host panes `linked` names and forgets those no longer listed (`panes`); returns the set. */
+function verifyRemote(linked: Pick<Lineage, 'dispatcherOf'>, panes: readonly string[]): ReadonlySet<string> {
+  const listed = new Set(panes)
+  for (const p of [...remoteVerified]) if (!listed.has(p)) remoteVerified.delete(p)
+  for (const p of panes) if (linked.dispatcherOf.has(p)) remoteVerified.add(p)
+  return remoteVerified
+}
 /** The redraw due when the oldest held agent's cap runs out (heldRemotePanes), so it shows at once. */
 let holdRedraw: { at: number; cancel: () => void } | null = null
 /** A lineage pass started before a reset must not land after it. */
@@ -945,6 +1040,7 @@ export function resetRemoteHold(): void {
   lineageStartedAt = 0
   lineagePanes = new Set()
   remoteFirstSeen.clear()
+  remoteVerified.clear()
   holdRedraw?.cancel()
   holdRedraw = null
 }
@@ -1390,7 +1486,11 @@ export async function snapshot(
     // Only this machine's: an Orca that lists paired hosts' workspaces too may have the same path on one.
     // While a paired host has rows, the same list says which of them Orca can open here (remoteOpenIds).
     const idByPath = new Map<string, string>()
-    const remoteListed = paired?.worktrees.some((h) => h.worktrees.length) ?? false
+    // This machine's agents on the paired hosts only (ownedRemotePanes): the host's own chats never reach a row,
+    // so the tree, Up next, counts and badges below never see them. Links come from the full inventory.
+    const linked = hostLinked(paired, lineage)
+    const owned = ownedRemote(paired, linked, verifyRemote(linked, remotePanes))
+    const remoteListed = owned?.worktrees.some((h) => h.worktrees.length) ?? false
     let listed: ListedWorkspace[] = []
     if (worktrees.some((w) => !w.identity?.key) || remoteListed) {
       listed = (await orca.host.call('workspace.list').catch(() => null))?.workspaces ?? []
@@ -1493,7 +1593,7 @@ export async function snapshot(
     // Paired hosts' rows come after this machine's; everything above (owners, sessions, bots, capacity) saw local rows only.
     const held = heldRemotePanes(remotePanes, remoteFirstSeen, lineageStartedAt, remoteHold.now(), remoteHold.ms)
     scheduleHoldRedraw(held, onLineage)
-    const remoteRows = withoutHeld(remoteRowsOf(paired, localPs, onDisk, lineage, owners, store.summaries, listed), held)
+    const remoteRows = withoutHeld(remoteRowsOf(owned, localPs, onDisk, lineage, owners, store.summaries, listed, linked), held)
     return {
       rows: remoteRows.length ? [...rows, ...remoteRows] : rows, source: 'cli', capacity: capacityOf(all, pressureLevel()), coordinators, ready: lineageAt > 0, ...(bots !== undefined ? { bots } : {}),
       ...(paired ? { hosts: [localHost(memory, memoryAt), ...paired.hosts] } : {}), ...(lostLeads.length ? { lostLeads } : {})
@@ -1741,9 +1841,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   // A paired host's finished turns are summarized from the rows its 60 s probe already read (no remote
   // read of its own), once per (pane, final message), through the same queue and writer as local turns.
   let turns: ReturnType<typeof turnTracker> | null = null
-  const onRemoteRows = (host: { id: string }, worktrees: PsWorktree[], at: number) => {
+  const onRemoteRows = (host: { id: string; name: string; pairedDeviceId?: string | null }, worktrees: PsWorktree[], at: number) => {
     turns ??= turnTracker({ file: join(DATA_DIR, 'remote-turns.json'), log: (line) => orca.log(line) })
-    for (const t of turns.take(host.id, worktrees, at)) void summarizer.enqueue(remoteSummaryJob(t))
+    const shown = shownRemoteTurnPanes(host, worktrees, lineage, remoteVerified)
+    for (const t of turns.take(host.id, worktrees, at, (pane) => shown.has(pane))) void summarizer.enqueue(remoteSummaryJob(t))
   }
   // Settings → Features → Paired hosts (off by default). Off: no poller exists, so no probe runs and hosts.json is not
   // read or shown (the file stays). Read from the settings file on each refresh, so a save starts or stops polling

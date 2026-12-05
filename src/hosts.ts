@@ -21,11 +21,14 @@
 //   the last rows at once, stale, until a probe answers.
 // - A host's finished turns are summarized from the rows a probe just read (`onRows` + turnTracker:
 //   once per pane and final message, remembered in ~/.orca-flow/remote-turns.json); never from an
-//   unavailable host or rows from the file, and never with a read of their own.
+//   unavailable host or rows from the file, and never with a read of their own; only for the panes the
+//   sidebar shows (the host's own chats are not summarized; src/worker.ts ownedRemotePanes).
+// - `environment list` also names this machine's device id on each host (`pairedDeviceId`): kept in
+//   memory for ownedRemotePanes, never written to hosts.json and never in a row or `orca-flow hosts`.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pairedHosts, probeHost, PROBE_TIMEOUT_MS, REMOTE_WORKER_CAPABILITY, safeReason, STALE_AFTER_MS, type HostMemory, type PairedHost } from '../skills/orca-flow/scripts/hosts.mjs'
+import { pairedDeviceIds, pairedHosts, probeHost, PROBE_TIMEOUT_MS, REMOTE_WORKER_CAPABILITY, safeReason, STALE_AFTER_MS, type HostMemory, type PairedHost } from '../skills/orca-flow/scripts/hosts.mjs'
 import type { HostView } from './protocol.ts'
 import type { PsWorktree } from './worker.ts'
 
@@ -40,8 +43,13 @@ export const TICK_MS = 5_000
 
 export type HostRun = (args: string[], options?: { timeoutMs?: number }) => Promise<any>
 
-/** What a snapshot takes from the poller: the paired hosts, and each one's last rows (re-keyed to it). */
-export type RemoteHosts = { hosts: HostView[]; worktrees: { host: { id: string; name: string; stale: boolean; seenAt: number | null }; worktrees: PsWorktree[] }[] }
+/**
+ * What a snapshot takes from the poller: the paired hosts, and each one's last rows (re-keyed to it).
+ * `pairedDeviceId`: this machine's device id on that host, from this session's `environment list` (null
+ * until it answers, or when Orca names none); what src/worker.ts ownedRemotePanes compares a worktree's
+ * `creatorProvenance` with. Held in memory only: never in hosts.json, a row's `host` or `orca-flow hosts`.
+ */
+export type RemoteHosts = { hosts: HostView[]; worktrees: { host: { id: string; name: string; stale: boolean; seenAt: number | null }; worktrees: PsWorktree[]; pairedDeviceId?: string | null }[] }
 
 /** A paired host as the automations poller sees it: its identity, and whether it answers now. */
 export type HostTarget = { host: PairedHost; reachable: boolean | null; stale: boolean; seenAt: number | null }
@@ -62,6 +70,8 @@ type Entry = {
   version: string | null
   capabilities: string[] | null
   worktrees: PsWorktree[] | null
+  /** This machine's device id on the host (`environment list` of this session; never saved). */
+  deviceId: string | null
   rowsAt: number | null
   /** The rows came from a probe of this session (not from hosts.json). */
   rowsFresh: boolean
@@ -89,6 +99,13 @@ export function parseSaved(text: string): Saved[] {
 /** Pure: the saved form of an entry: identity (id, name, environment id) and its last good data only. */
 const savedOf = (e: Entry): Saved => ({ id: e.host.id, name: e.host.name, environmentId: e.host.environmentId, seenAt: e.seenAt, version: e.version, capabilities: e.capabilities, agents: e.agents, memory: e.memory, rowsAt: e.rowsAt, worktrees: e.worktrees })
 
+/**
+ * Pure: how many worktrees a host's own inventory holds, counted as the sidebar would list them (not archived, with
+ * an id), whoever's chats are in them: the Hosts card's count, so hiding the host's own chats does not change it.
+ */
+export const worktreeCountOf = (worktrees: PsWorktree[] | null): number | null =>
+  worktrees ? new Set(worktrees.filter((w) => !w.isArchived && w.worktreeId).map((w) => w.worktreeId)).size : null
+
 /** Pure: an entry as the sidebar shows it at `now`. */
 export function viewOf(e: Entry, now: number): HostView {
   const state = e.reachable === null ? 'checking' : e.reachable ? 'reachable' : 'unavailable'
@@ -96,7 +113,8 @@ export function viewOf(e: Entry, now: number): HostView {
   return {
     id: e.host.id, name: e.host.name, kind: 'paired', state, stale, checkedAt: e.probedAt, seenAt: e.seenAt, version: e.version,
     reason: e.reason, memory: e.memory, agents: e.agents, remoteWorkers: e.capabilities ? e.capabilities.includes(REMOTE_WORKER_CAPABILITY) : null,
-    nextCheckAt: e.reachable === null ? null : e.due, limits: e.capabilities ? HOST_LIMITS.filter(([c]) => !e.capabilities!.includes(c)).map(([, w]) => w) : null
+    nextCheckAt: e.reachable === null ? null : e.due, limits: e.capabilities ? HOST_LIMITS.filter(([c]) => !e.capabilities!.includes(c)).map(([, w]) => w) : null,
+    worktreeCount: worktreeCountOf(e.worktrees)
   }
 }
 
@@ -114,7 +132,7 @@ export function bounded(run: HostRun, ms: number): (args: string[]) => Promise<a
  * an unavailable host, a failed or timed-out worktree list, or rows from hosts.json). What reads the
  * end of remote turns hangs here (turnTracker), so it needs no remote read of its own.
  */
-export function createHostPoller(opts: { run: HostRun; file?: string | null; now?: () => number; timeoutMs?: number; onChange?: () => void; onRows?: (host: { id: string; name: string }, worktrees: PsWorktree[], at: number) => void; log?: (line: string) => void }) {
+export function createHostPoller(opts: { run: HostRun; file?: string | null; now?: () => number; timeoutMs?: number; onChange?: () => void; onRows?: (host: { id: string; name: string; pairedDeviceId: string | null }, worktrees: PsWorktree[], at: number) => void; log?: (line: string) => void }) {
   const now = opts.now ?? Date.now
   const run = bounded(opts.run, opts.timeoutMs ?? PROBE_TIMEOUT_MS)
   const log = opts.log ?? (() => {})
@@ -133,7 +151,7 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
   let lastWritten = ''
   let lastSignature = ''
 
-  const fresh = (host: PairedHost): Entry => ({ host, probedAt: null, reachable: null, reason: null, version: null, capabilities: null, worktrees: null, rowsAt: null, rowsFresh: false, memory: null, agents: null, seenAt: null, due: 0, agentsDue: 0, memoryDue: 0, backoff: 0 })
+  const fresh = (host: PairedHost): Entry => ({ host, probedAt: null, reachable: null, reason: null, version: null, capabilities: null, worktrees: null, deviceId: null, rowsAt: null, rowsFresh: false, memory: null, agents: null, seenAt: null, due: 0, agentsDue: 0, memoryDue: 0, backoff: 0 })
 
   // Last-known hosts first, so their rows show (stale, checking) before anything answers.
   if (opts.file && existsSync(opts.file)) {
@@ -164,7 +182,7 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
   /** Tells the sidebar when what it shows changed (timestamps alone do not count). */
   function changed(): void {
     const t = now()
-    const sig = JSON.stringify(visible().map((e) => { const v = viewOf(e, t); return [v.id, v.name, v.state, v.stale, v.reason, v.version, v.memory?.totalGB, v.memory?.availableGB, v.agents, v.remoteWorkers, e.worktrees] }))
+    const sig = JSON.stringify(visible().map((e) => { const v = viewOf(e, t); return [v.id, v.name, v.state, v.stale, v.reason, v.version, v.memory?.totalGB, v.memory?.availableGB, v.agents, v.remoteWorkers, e.worktrees, e.deviceId] }))
     if (sig === lastSignature) return
     lastSignature = sig
     opts.onChange?.()
@@ -175,10 +193,12 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
     return (envLoading ??= run(['environment', 'list'])
       .then((result) => {
         const hosts = pairedHosts(result)
+        const devices = pairedDeviceIds(result)
         for (const h of hosts) {
-          const e = entries.get(h.id)
-          if (!e) entries.set(h.id, fresh(h))
-          else e.host = h
+          const e = entries.get(h.id) ?? fresh(h)
+          entries.set(h.id, e)
+          e.host = h
+          e.deviceId = devices.get(h.id) ?? null
         }
         for (const id of [...entries.keys()]) if (!hosts.some((h) => h.id === id)) entries.delete(id)
         paired = hosts.map((h) => h.id)
@@ -216,7 +236,7 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
       // A read that failed keeps the last good one: rows, agents and memory each stand alone.
       if (p.worktrees) {
         e.worktrees = p.worktrees; e.rowsAt = p.at; e.rowsFresh = true
-        try { opts.onRows?.({ id: e.host.id, name: e.host.name }, p.worktrees, p.at) } catch (err) { log(`reading ${e.host.name}'s turns failed: ${safeReason(err)}`) }
+        try { opts.onRows?.({ id: e.host.id, name: e.host.name, pairedDeviceId: e.deviceId }, p.worktrees, p.at) } catch (err) { log(`reading ${e.host.name}'s turns failed: ${safeReason(err)}`) }
       }
       if (p.agents) e.agents = p.agents
       if (p.memory) e.memory = p.memory
@@ -295,7 +315,7 @@ export function createHostPoller(opts: { run: HostRun; file?: string | null; now
       const hosts = list.map((e) => viewOf(e, t))
       return {
         hosts,
-        worktrees: list.flatMap((e, i) => (e.worktrees?.length ? [{ host: { id: e.host.id, name: e.host.name, stale: hosts[i].stale, seenAt: e.seenAt }, worktrees: e.worktrees }] : []))
+        worktrees: list.flatMap((e, i) => (e.worktrees?.length ? [{ host: { id: e.host.id, name: e.host.name, stale: hosts[i].stale, seenAt: e.seenAt }, worktrees: e.worktrees, pairedDeviceId: e.deviceId }] : []))
       }
     }
   }
@@ -345,6 +365,9 @@ export function endedTurns(hostId: string, worktrees: PsWorktree[], seen: Record
  * (~/.orca-flow/remote-turns.json, written atomically), so a restart does not summarize them again.
  * `take` returns the new turns of a host's fresh rows and records them at once: at most one summary
  * per (pane, message), even when the writer then fails. A pane its host no longer lists is forgotten.
+ * `want(pane)` (default: every pane) leaves out the panes the sidebar does not show (the host's own
+ * chats, src/worker.ts ownedRemotePanes): their turns are neither returned nor recorded, so no summary is
+ * spent on them, and a pane that becomes shown later has its last turn taken by the next probe.
  */
 export function turnTracker(opts: { file?: string | null; log?: (line: string) => void } = {}) {
   let seen: Record<string, string> = {}
@@ -361,8 +384,8 @@ export function turnTracker(opts: { file?: string | null; log?: (line: string) =
     } catch (e) { opts.log?.(`saving remote turns failed: ${(e as Error).message}`) }
   }
   return {
-    take(hostId: string, worktrees: PsWorktree[], at: number): RemoteTurn[] {
-      const turns = endedTurns(hostId, worktrees, seen, at)
+    take(hostId: string, worktrees: PsWorktree[], at: number, want: (pane: string) => boolean = () => true): RemoteTurn[] {
+      const turns = endedTurns(hostId, worktrees, seen, at).filter((t) => want(t.pane))
       const listed = new Set(worktrees.flatMap((w) => (w.agents ?? []).map((a) => a.paneKey).filter(Boolean)))
       const prefix = `${hostId}|`
       const next: Record<string, string> = {}

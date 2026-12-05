@@ -183,6 +183,12 @@ export type HostView = {
   nextCheckAt?: number | null
   /** What its older Orca lacks that this Flow's workers use (HOST_LIMITS: keep-open, auto-release, direct mail); null when unknown. */
   limits?: string[] | null
+  /**
+   * Paired hosts: how many worktrees the host's own inventory holds (src/hosts.ts worktreeCountOf), whoever's chats
+   * are in them. The rows leave out the host's own chats (src/worker.ts ownedRemotePanes), so this, not a count of
+   * rows, is the host's worktree count. Absent or null: unknown (not read yet).
+   */
+  worktreeCount?: number | null
 }
 
 /** A chat of an Orca bot: its agent, and the workspace a click on it opens. */

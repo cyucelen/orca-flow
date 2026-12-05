@@ -10,6 +10,7 @@ export const PROBE_TIMEOUT_MS: number
 export const STALE_AFTER_MS: number
 export function hostIdOf(environmentId: string): string
 export function pairedHosts(result: unknown): PairedHost[]
+export function pairedDeviceIds(result: unknown): Map<string, string>
 export function statusOf(result: unknown): HostStatus
 export function memoryOf(result: unknown): HostMemory | null
 export function agentsOf(result: unknown): string[]

@@ -44,6 +44,20 @@ export function pairedHosts(result) {
     .map((e) => ({ id: hostIdOf(e.id), environmentId: e.id, name: typeof e.name === 'string' && e.name ? e.name : e.id, runtimeId: typeof e.runtimeId === 'string' ? e.runtimeId : null }))
 }
 
+/**
+ * Pure: `environment list` result → host id → `pairedDeviceId`, this machine's own device id on that host
+ * (what the host writes into `creatorProvenance` of a workspace this machine creates there). Only the
+ * sidebar's poller reads it, in memory, to tell this machine's chats on a host from the host's own
+ * (src/worker.ts ownedRemotePanes); `pairedHosts` and everything printed or saved leave it out.
+ */
+export function pairedDeviceIds(result) {
+  const out = new Map()
+  for (const e of Array.isArray(result?.environments) ? result.environments : []) {
+    if (typeof e?.id === 'string' && e.id && typeof e.pairedDeviceId === 'string' && e.pairedDeviceId) out.set(hostIdOf(e.id), e.pairedDeviceId)
+  }
+  return out
+}
+
 /** Pure: `status --environment` result → reachability, version and capabilities. */
 export function statusOf(result) {
   const rt = result?.runtime ?? {}
