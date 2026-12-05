@@ -49,6 +49,7 @@ import { conversationOpener, ORCA_PROMPT, seenModel, type Opener, type SeenModel
 import { agentName, modelLabel, UNKNOWN } from './panel/models.ts'
 import { buildBots, isBotRow, readBotFolders, type BotAutomation, type ListedBot } from './bots.ts'
 import { reloadPlan, type ReloadScope } from './skill-reload.ts'
+import { hostSessionStore, sessionLinks, type CardIdentity, type HostSessions } from './host-sessions.ts'
 import { codexReloadReadiness, ensureOwnCodexHooks } from './codex-hooks.ts'
 import { antigravityReloadReadiness, ensureOwnAntigravityHooks } from './antigravity-hooks.ts'
 import { reloadStatus, skillHash, syncActive, writeRequest } from '../skills/orca-flow/scripts/skill-reload.mjs'
@@ -391,8 +392,11 @@ export function fromPs(worktrees: PsWorktree[], store: Store = { cards: {}, summ
  * host's terminal handle) joined to that host's agent: exactly one agent of that host whose `address`
  * is the handle, as its re-keyed pane. Zero or several agents with that address link nothing (the worker
  * stays with 'you'); never title, branch, workspace name, path, peer prefix or a sole session.
+ * A worker whose handle no agent of that host lists any more (its terminal closed) is joined instead to the one agent
+ * there that carries the Orca session `sessions` recorded for that handle (src/host-sessions.ts sessionLinks), so the
+ * same conversation reopened in a new pane keeps its dispatcher; a direct link by handle always wins.
  */
-export function hostLinked(remote: RemoteHosts | null, lineage: Lineage): Lineage {
+export function hostLinked(remote: RemoteHosts | null, lineage: Lineage, sessions: HostSessions = {}): Lineage {
   if (!lineage.hostDispatchOf?.size) return lineage
   const dispatcherOf = new Map(lineage.dispatcherOf)
   const dispatchOf = new Map(lineage.dispatchOf ?? [])
@@ -406,6 +410,11 @@ export function hostLinked(remote: RemoteHosts | null, lineage: Lineage): Lineag
       dispatcherOf.set(a.paneKey!, link.dispatcher)
       if (dispatchOf.get(a.paneKey!) !== 'open') dispatchOf.set(a.paneKey!, link.state)
     }
+  }
+  for (const [pane, link] of sessionLinks(remote, lineage, sessions)) {
+    if (dispatcherOf.has(pane)) continue
+    dispatcherOf.set(pane, link.dispatcher)
+    if (dispatchOf.get(pane) !== 'open') dispatchOf.set(pane, link.state)
   }
   return { ...lineage, dispatcherOf, dispatchOf }
 }
@@ -635,9 +644,9 @@ export function remoteOpenFailed(rows: WorkspaceRow[], workspaceId: string, e: u
  * with the lineage as last loaded). A hidden pane's turn is left unrecorded (turnTracker `want`), so it is taken by the
  * first probe after the pane becomes shown (a lead that lineage links later), never lost, never spent on a host's own chat.
  */
-export function shownRemoteTurnPanes(host: { id: string; name: string; pairedDeviceId?: string | null }, worktrees: PsWorktree[], lineage: Lineage, verified: ReadonlySet<string> = new Set()): Set<string> {
+export function shownRemoteTurnPanes(host: { id: string; name: string; pairedDeviceId?: string | null }, worktrees: PsWorktree[], lineage: Lineage, verified: ReadonlySet<string> = new Set(), sessions: HostSessions = {}): Set<string> {
   const one: RemoteHosts = { hosts: [], worktrees: [{ host: { id: host.id, name: host.name, stale: false, seenAt: null }, worktrees, pairedDeviceId: host.pairedDeviceId ?? null }] }
-  return ownedRemotePanes(one, hostLinked(one, lineage), verified)
+  return ownedRemotePanes(one, hostLinked(one, lineage, sessions), verified)
 }
 
 /** A paired host's finished turn as a summary job: no transcript (summarizeRemote reads only the turn). */
@@ -1085,6 +1094,13 @@ const remoteFirstSeen = new Map<string, number>()
  * restart a pane shows again once a pass links it.
  */
 const remoteVerified = new Set<string>()
+/**
+ * Which Orca session each of this machine's paired-host dispatches runs (src/host-sessions.ts), saved across restarts:
+ * what keeps a dispatch linked when the host reopens its conversation in a new pane. Tests swap `file` and `run`.
+ */
+export const hostSessionSeam: { file: string | undefined; run: ReturnType<typeof orcaRunner> | null } = { file: undefined, run: null }
+let hostSessions: ReturnType<typeof hostSessionStore> | null = null
+const hostSessionsOf = () => (hostSessions ??= hostSessionStore({ file: hostSessionSeam.file, run: () => hostSessionSeam.run ?? lineageSeam.run ?? orcaRunner(ORCA_BIN), cards: () => readFolder<CardIdentity>(join(DATA_DIR, 'agents')) }))
 /** Records the host panes `linked` names and forgets those no longer listed (`panes`); returns the set. */
 function verifyRemote(linked: Pick<Lineage, 'dispatcherOf'>, panes: readonly string[]): ReadonlySet<string> {
   const listed = new Set(panes)
@@ -1121,6 +1137,7 @@ export function resetRemoteHold(): void {
   lineagePanes = new Set()
   remoteFirstSeen.clear()
   remoteVerified.clear()
+  hostSessions = null
   holdRedraw?.cancel()
   holdRedraw = null
 }
@@ -1585,7 +1602,7 @@ export async function snapshot(
     const idByPath = new Map<string, string>()
     // This machine's agents on the paired hosts only (ownedRemotePanes): the host's own chats never reach a row,
     // so the tree, Up next, counts and badges below never see them. Links come from the full inventory.
-    const linked = hostLinked(paired, lineage)
+    const linked = hostLinked(paired, lineage, hostSessionsOf().observe(paired, lineage, onLineage))
     const owned = ownedRemote(paired, linked, verifyRemote(linked, remotePanes))
     const remoteListed = owned?.worktrees.some((h) => h.worktrees.length) ?? false
     let listed: ListedWorkspace[] = []
@@ -1944,7 +1961,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let turns: ReturnType<typeof turnTracker> | null = null
   const onRemoteRows = (host: { id: string; name: string; pairedDeviceId?: string | null }, worktrees: PsWorktree[], at: number) => {
     turns ??= turnTracker({ file: join(DATA_DIR, 'remote-turns.json'), log: (line) => orca.log(line) })
-    const shown = shownRemoteTurnPanes(host, worktrees, lineage, remoteVerified)
+    const shown = shownRemoteTurnPanes(host, worktrees, lineage, remoteVerified, hostSessionsOf().current())
     for (const t of turns.take(host.id, worktrees, at, (pane) => shown.has(pane))) void summarizer.enqueue(remoteSummaryJob(t))
   }
   // Settings → Features → Paired hosts (off by default). Off: no poller exists, so no probe runs and hosts.json is not
