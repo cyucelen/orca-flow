@@ -1,6 +1,6 @@
 // A coordinator's or lead's valid message frame decides the card's ask; Haiku stays the fallback.
 import { assert, test } from 'orca/testing'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import type { AgentSummary } from './protocol.ts'
 import { digest, frameAsk, remoteDigest, roleOf, shortAsk, summarizeRemote, withFrame } from './summarize.ts'
 
@@ -335,6 +335,40 @@ test("a paired host's turn is summarized from its prompt and final message, mark
   // An older turn arriving late never replaces the newer card.
   const late = async () => { return writer({ prompt: 'x' }) }
   assert.equal(await summarizeRemote({ pane, remote: { ...remote, key: 'k0', at: remote.at - 1000 }, dir, writer: late as never }), 'skipped')
+})
+
+test("a paired host's dispatched agent: its Orca task names the workstream, and a title written without that task is not carried over", async () => {
+  const { mkdtempSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'remote-cards-'))
+  const prompts: string[] = []
+  const writer = (title: string) => async (req: { prompt: string }) => {
+    prompts.push(req.prompt)
+    return { title, about: 'Role tags and analytics for Shortlist.', goal: '', since: 'Merged the migration.', glance: '', watching: '', needs: { type: 'none', ask: '', options: [] }, effort: 'deep', priority: 'P2' }
+  }
+  const pane = 'runtime:env-caca|tab9:leaf9'
+  const file = join(dir, 'runtime_env-caca_tab9_leaf9.json')
+  const TASK = 'GTM role pipeline phase 2a: role tags, hires per role, pipeline analytics'
+  // A card from before (no task), titled from one turn about a detail.
+  writeFileSync(file, JSON.stringify({ pane, remote: { hostId: 'runtime:env-caca', key: 'k0', at: 1 }, orcaSession: 's9', role: 'lead', title: 'Migration 0148 big cities', about: 'Gets the migration merged.' }))
+  const remote = { hostId: 'runtime:env-caca', prompt: 'You have 1 orchestration message. Run `orca orchestration check`.', lastAssistant: 'Migration 0148 is merged; the deal screens worker keeps its line.', at: 2, key: 'k1', orcaSession: 's9', task: TASK }
+  assert.equal(await summarizeRemote({ pane, remote, dir, writer: writer('Shortlist role pipeline') as never }), 'written')
+  assert.ok(prompts[0].startsWith('ORCA TASK (the workstream') && prompts[0].split('\n')[0].endsWith(`: ${TASK}`), prompts[0].split('\n')[0])
+  assert.equal(/Previous title: Migration 0148/.test(prompts[0]), false, 'a title written without the task is not offered again')
+  const card = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(card.task, TASK)
+  assert.equal(card.title, 'Shortlist role pipeline')
+  // The next turn of the same task: its title is offered as the previous one.
+  assert.equal(await summarizeRemote({ pane, remote: { ...remote, key: 'k2', at: 3, lastAssistant: 'Analytics answer by role tag now.' }, dir, writer: writer('Shortlist role pipeline') as never }), 'written')
+  assert.match(prompts[1], /Previous title: Shortlist role pipeline/)
+  // A chat with no Orca task: no task line, no task on the card, its previous title offered as before.
+  const chat = 'runtime:env-caca|tab8:leaf8'
+  assert.equal(await summarizeRemote({ pane: chat, remote: { ...remote, task: null, orcaSession: 's8' }, dir, writer: writer('Status check') as never }), 'written')
+  assert.equal(/ORCA TASK/.test(prompts[2]), false)
+  assert.equal('task' in JSON.parse(readFileSync(join(dir, 'runtime_env-caca_tab8_leaf8.json'), 'utf8')), false)
+  assert.equal(await summarizeRemote({ pane: chat, remote: { ...remote, task: null, orcaSession: 's8', key: 'k3', at: 4 }, dir, writer: writer('Status check') as never }), 'written')
+  assert.match(prompts[3], /Previous title: Status check/)
 })
 
 test("a paired host's role: a worker's preamble or a lead's start prompt, else the card's earlier role", () => {

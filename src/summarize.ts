@@ -412,7 +412,7 @@ export async function summarizePane(input: { pane: string; transcript: string; t
 // ---------- a paired host's turn ----------
 
 /** What a paired host's `worktree ps` gives of a finished turn (src/hosts.ts RemoteTurn): no transcript. */
-export type RemoteTurnInput = { hostId: string; prompt: string; lastAssistant: string; at: number; key: string; orcaSession: string | null }
+export type RemoteTurnInput = { hostId: string; prompt: string; lastAssistant: string; at: number; key: string; orcaSession: string | null; /** Orca's task title for the agent (src/hosts.ts remoteTask). */ task?: string | null }
 
 /**
  * Pure: the digest of a paired host's turn from its latest prompt and final message only (its transcript
@@ -445,11 +445,16 @@ export async function summarizeRemote(input: { pane: string; remote: RemoteTurnI
   if (!input.force && previous?.remote?.key === remote.key) return 'skipped'
   const d = remoteDigest(remote.prompt, remote.lastAssistant, remote.at, previous?.role ?? null)
   if (!d) return 'empty'
-  const generated = await (input.writer ?? summaryWriter)({ prompt: promptFor(d, previous, undefined), system: SYSTEM_PROMPT, schema: SUMMARY_SCHEMA })
+  // Only the latest turn is seen here (a lead's is often just Orca's "you have a message" nudge), so the task Orca
+  // dispatched the agent with names the workstream; a title written without that same task is not carried over.
+  const task = remote.task?.trim() || null
+  const kept = previous && (previous.task ?? null) === task ? previous : null
+  const prompt = [task && `ORCA TASK (the workstream this agent was dispatched for; the title names it, never the latest step): ${clip(task, 300)}`, promptFor(d, kept, undefined)].filter(Boolean).join('\n\n')
+  const generated = await (input.writer ?? summaryWriter)({ prompt, system: SYSTEM_PROMPT, schema: SUMMARY_SCHEMA })
   const summary = withFrame(d, withFacts(d, validateSummary(generated)))
   const latest = readJson(out)
   if (ours(latest) && (latest.remote?.at ?? 0) > remote.at) return 'skipped'
-  writeJson(out, { pane: input.pane, worktreeId: input.worktreeId ?? '', remote: { hostId: remote.hostId, key: remote.key, at: remote.at }, ...(remote.orcaSession ? { orcaSession: remote.orcaSession } : {}), turnAt: d.turnAt, updatedAt: Date.now(), role: d.role, summarizer: SUMMARIZER_VERSION, ...summary })
+  writeJson(out, { pane: input.pane, worktreeId: input.worktreeId ?? '', remote: { hostId: remote.hostId, key: remote.key, at: remote.at }, ...(remote.orcaSession ? { orcaSession: remote.orcaSession } : {}), ...(task ? { task } : {}), turnAt: d.turnAt, updatedAt: Date.now(), role: d.role, summarizer: SUMMARIZER_VERSION, ...summary })
   return 'written'
 }
 

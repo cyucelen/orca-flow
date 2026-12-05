@@ -2374,8 +2374,25 @@ test("a paired host's turn summaries show on its own agents only; local agents n
   assert.equal(l.agents[0].summary, null)
   assert.equal(l.agents[1].summary?.title, 'Local card')
   // The job the poller queues: marked remote, no transcript to look for.
-  const job = main.remoteSummaryJob({ pane: 'runtime:env-caca|tab1:leaf1', hostId: 'runtime:env-caca', worktreeId: 'remote:x', prompt: 'p', lastAssistant: 'm', at: 1, key: 'k', orcaSession: null, agentType: 'claude' })
-  assert.deepEqual(job, { pane: 'runtime:env-caca|tab1:leaf1', transcript: '', worktreeId: 'remote:x', remote: { hostId: 'runtime:env-caca', prompt: 'p', lastAssistant: 'm', at: 1, key: 'k', orcaSession: null } })
+  const job = main.remoteSummaryJob({ pane: 'runtime:env-caca|tab1:leaf1', hostId: 'runtime:env-caca', worktreeId: 'remote:x', prompt: 'p', lastAssistant: 'm', at: 1, key: 'k', orcaSession: null, agentType: 'claude', task: 'Ship it' })
+  assert.deepEqual(job, { pane: 'runtime:env-caca|tab1:leaf1', transcript: '', worktreeId: 'remote:x', remote: { hostId: 'runtime:env-caca', prompt: 'p', lastAssistant: 'm', at: 1, key: 'k', orcaSession: null, task: 'Ship it' } })
+})
+
+test("a paired host's dispatched agent: a card written without its Orca task keeps Orca's name; one written with that task shows its title", () => {
+  // A lead Orca dispatched (task title) whose card was named from one turn about a detail.
+  const lead = (taskTitle: string | null): main.PsWorktree => ({ ...twin(), agents: [{ ...twin().agents![0], conversationName: 'Shortlist role tags and analytics', ...(taskTitle ? { taskTitle } : {}) }] })
+  const card = (extra: object) => ({ title: 'Migration 0148 big cities', about: 'a', goal: '', since: '', glance: '', needs: { type: 'none', ask: '', options: [] }, effort: 'quick', priority: 'P2', role: 'lead', updatedAt: 1, remote: { hostId: 'runtime:env-caca', key: 'k', at: 1 }, orcaSession: 'sess-1', ...extra })
+  const TASK = 'GTM role pipeline phase 2a: role tags, hires per role, pipeline analytics'
+  const titleWith = (w: main.PsWorktree, c: object) => main.remoteRowsOf(remoteOf([w]), [], [], noLineage, {}, { 'runtime_env-caca_tab1_leaf1': c } as never)[0].agents[0]
+  // Older card (no task) or one for another task: Orca's own name for the agent, the card itself still attached.
+  const old = titleWith(lead(TASK), card({}))
+  assert.equal(old.title, 'Shortlist role tags and analytics')
+  assert.equal(old.summary?.since, '')
+  assert.equal(titleWith(lead(TASK), card({ task: 'Another task' })).title, 'Shortlist role tags and analytics')
+  // Written with this task: its title shows.
+  assert.equal(titleWith(lead(TASK), card({ task: TASK, title: 'Shortlist role pipeline' })).title, 'Shortlist role pipeline')
+  // A chat with no Orca task (the user opened it): its card's title shows, as before.
+  assert.equal(titleWith(lead(null), card({})).title, 'Migration 0148 big cities')
 })
 
 test('a paired host\'s row opens when Orca\'s workspace.list lists it: exact host id and path, never this machine\'s or another host\'s', () => {
