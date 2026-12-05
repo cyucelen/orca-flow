@@ -68,6 +68,11 @@ export type AgentInfo = {
   dispatch: 'open' | 'settled' | null
   /** Its terminal handle, so a finished session can be closed; null until known. */
   terminal: string | null
+  /**
+   * Set only on a paired host's agent whose ps row carries a terminal handle (`address`). The handle itself is never
+   * kept here (it is only unique per host): a click sends the host-qualified paneKey and the worker resolves it fresh.
+   */
+  hostTerminal?: boolean
   /** The question it is waiting on, from Orca's record of its pending question tool call. */
   question: string | null
   state: AgentState
@@ -856,7 +861,7 @@ declare module 'orca' {
      */
     'sidebar.update': { output: { started: boolean; message: string } }
     /** Shows a workspace in Orca and, given an agent's terminal, that agent's tab in it. */
-    'sidebar.open': { input: { workspaceId: string; terminal?: string }; output: { opened: boolean; reason?: string } }
+    'sidebar.open': { input: { workspaceId: string; terminal?: string; /** A paired host's agent: its host-qualified paneKey and the Orca session the row showed; resolved fresh, switched with `--environment`. */ remote?: { pane: string; session?: string | null } }; output: { opened: boolean; reason?: string } }
     /** An automation's Run now, Turn on or Turn off (Settings → Features → Automations); `line` or `reason` is shown in its card. */
     'sidebar.automationAction': { input: { key: string; action: 'run' | 'on' | 'off' }; output: { ok: boolean; line?: string; reason?: string } }
     /** Opens the workspace an automation's newest run ran in (this Mac's, or a paired host's that Orca lists here). */

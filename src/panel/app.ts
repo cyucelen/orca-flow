@@ -358,7 +358,7 @@ document.addEventListener('click', (event) => {
   if ('cockpit' in d) toggleCockpit()
   if (d.open) {
     // A paired host's workspace Orca could not open here comes back with where it opens instead.
-    void orca.plugin.request('sidebar.open', d.terminal ? { workspaceId: d.open, terminal: d.terminal } : { workspaceId: d.open })
+    void orca.plugin.request('sidebar.open', d.remotePane ? { workspaceId: d.open, remote: { pane: d.remotePane, session: d.remoteSession || null } } : d.terminal ? { workspaceId: d.open, terminal: d.terminal } : { workspaceId: d.open })
       .then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => {})
     return
   }
@@ -500,7 +500,8 @@ function openNth(n: number): void {
   const t = snap ? chatTargets(snap, ui.folded)[n - 1] : undefined
   if (!t) return
   if ('coordinator' in t) void wake(t.coordinator)
-  else void orca.plugin.request('sidebar.open', t.terminal ? { workspaceId: t.workspaceId, terminal: t.terminal } : { workspaceId: t.workspaceId })
+  else void orca.plugin.request('sidebar.open', t.remote ? { workspaceId: t.workspaceId, remote: t.remote } : t.terminal ? { workspaceId: t.workspaceId, terminal: t.terminal } : { workspaceId: t.workspaceId })
+    .then((r) => { if (!r.opened && r.reason) goalToast(r.reason) }).catch(() => {})
 }
 
 document.addEventListener('keydown', (e) => {
