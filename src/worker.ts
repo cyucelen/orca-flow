@@ -629,7 +629,8 @@ export async function openRemoteAgent(
     io.log?.(`terminal switch on ${target.name} failed: ${safeReason(e)}`)
     const code = (e as { code?: unknown } | null)?.code
     if (code === 'invalid_argument' && /--here/.test(String((e as Error)?.message ?? ''))) {
-      return { opened: false, reason: `This Orca is too old to show ${target.name}'s tab on this Mac. Update Orca. ${where}` }
+      // No released Orca takes `--here` yet, so updating would not help: say it can't, not that it is old.
+      return { opened: false, reason: `Orca can't open ${target.name}'s tab here yet. ${where}` }
     }
     return { opened: false, reason: `Orca could not switch to ${target.name}'s tab (${safeReason(e)}). ${where}` }
   }

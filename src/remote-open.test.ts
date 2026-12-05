@@ -138,11 +138,12 @@ test('client-local reveal failure: --here answers navigated:false, not opened, t
   assert.deepEqual(forbidden(f.calls), [])
 })
 
-test('old Orca CLI rejects --here: update-Orca toast, exactly one switch attempt, no workspace.open', async () => {
+test('Orca without --here support: says it cannot open the tab here yet (no update advice), exactly one switch attempt, no workspace.open', async () => {
   const f = fake({ ps: { 'env-one': () => psOf() }, switched: () => { throw Object.assign(new Error('Unknown flag --here for command: terminal switch'), { code: 'invalid_argument' }) } })
   const r = await main.openRemoteAgent(f, input(ONE))
   assert.equal(r.opened, false)
-  assert.match(r.reason ?? '', /too old to show macbook-2's tab on this Mac.*Update Orca.*Open it in Orca's sidebar, under macbook-2\./)
+  assert.equal(r.reason, "Orca can't open macbook-2's tab here yet. Open it in Orca's sidebar, under macbook-2.")
+  assert.ok(!/update|too old/i.test(r.reason ?? ''), r.reason)
   assert.equal(switches(f.calls).length, 1)
   assert.deepEqual(forbidden(f.calls), [])
 })
